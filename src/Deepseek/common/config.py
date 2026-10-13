@@ -58,22 +58,31 @@ for _dir_path in (INPUT_DIR, WORK_DIR, OUTPUT_DIR):
 # ============================================================================
 
 _config_cache: Optional[Dict[str, Any]] = None
+_config_cache_mtime_ns: Optional[int] = None
 
 
 def load_config() -> Dict[str, Any]:
-    """Load and cache config.yaml from the LLM Translator root."""
-    global _config_cache
+    """Load and cache config.yaml from the LLM Translator root.
 
-    if _config_cache is not None:
-        return _config_cache
+    The cache is keyed on the file's mtime, not held for the process lifetime:
+    the MCP server and console backend are long-lived, and a switch flipped in
+    config.yaml mid-session (Proofreading Mode, a model change) must reach the
+    next run instead of being shadowed by whatever was on disk at startup.
+    """
+    global _config_cache, _config_cache_mtime_ns
 
     config_path = PIPELINE_ROOT / "config.yaml"
 
     if not config_path.exists():
         raise FileNotFoundError(f"Configuration file not found: {config_path}")
 
+    mtime_ns = config_path.stat().st_mtime_ns
+    if _config_cache is not None and _config_cache_mtime_ns == mtime_ns:
+        return _config_cache
+
     with open(config_path, "r", encoding="utf-8") as f:
         _config_cache = yaml.safe_load(f)
+    _config_cache_mtime_ns = mtime_ns
 
     return _config_cache
 

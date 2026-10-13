@@ -18,6 +18,7 @@ class LLMApiFamily(str, Enum):
 
     ANTHROPIC_MESSAGES = "anthropic_messages"
     GEMINI_GENERATE_CONTENT = "gemini_generate_content"
+    GEMINI_INTERACTIONS = "gemini_interactions"
     OPENAI_CHAT_COMPLETIONS = "openai_chat_completions"
     OPENAI_RESPONSES = "openai_responses"
     CUSTOM = "custom"
@@ -80,7 +81,10 @@ def normalize_termination(raw_reason: Any, *, provider: str = "") -> LLMTerminat
         return LLMTermination.COMPLETED
     if value in {"length", "max_tokens", "max_output_tokens", "max_completion_tokens", "incomplete"}:
         return LLMTermination.MAX_OUTPUT
-    if value in {"content_filter", "safety", "safety_block", "prohibited_content", "blocked"}:
+    # recitation / spii / blocklist are Gemini finish reasons: output withheld
+    # for reproducing training text, personal data, or a blocklisted term.
+    if value in {"content_filter", "safety", "safety_block", "prohibited_content", "blocked",
+                 "recitation", "spii", "blocklist", "image_safety"}:
         return LLMTermination.SAFETY_BLOCKED
     if value in {"refusal", "refused"}:
         return LLMTermination.REFUSED

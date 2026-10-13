@@ -58,9 +58,8 @@ from src.Deepseek.translator.deepseek_conversation import DeepSeekConversationMa
 
 logger = logging.getLogger(__name__)
 
-# 1 retry per block turn — mirrors prep_cache_client.py's cache-loop retry
-# convention (call_provider's cfg.retries, default 1) for the same failure
-# class: an occasional malformed-JSON response, not a systemic fault.
+# 1 retry per block turn, for the failure class it exists for: an occasional
+# malformed-JSON response, not a systemic fault.
 _MAX_TURN_ATTEMPTS = 2
 
 # Section names DeepSeekConversationManager._validate_checkpoint requires —

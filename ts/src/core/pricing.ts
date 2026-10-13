@@ -99,21 +99,6 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     standardRates: { input: 0.03, cacheRead: 0.006, cacheWrite: 0.038, output: 0.13 }, explicitCacheRead: 0.003,
     note: 'Explicit cache read is $0.003/M; implicit cache read is $0.006/M.',
   },
-  'glm-5.3': {
-    providerLabel: 'Z.AI GLM', displayName: 'GLM-5.3', source: 'https://docs.z.ai/guides/overview/pricing', sourceLabel: 'Z.AI pricing',
-    standardRates: { input: 1.4, cacheRead: 0.26, cacheWrite: 0, output: 4.4 },
-    note: 'Cached-input storage is limited-time free; Z.AI does not price a separate cache-creation token class.',
-  },
-  'glm-5.3-flash': {
-    providerLabel: 'Z.AI GLM', displayName: 'GLM-5.3-Flash', source: 'https://docs.z.ai/guides/overview/pricing', sourceLabel: 'Z.AI pricing',
-    standardRates: { input: 0.15, cacheRead: 0.03, cacheWrite: 0, output: 0.5 },
-    promotion: {
-      label: 'Limited-time 50% off', startsAt: '2026-01-01T00:00:00Z', endsAt: '2026-09-09T16:00:00Z',
-      description: 'Active until 10 September 2026, 00:00 Singapore time (UTC+8).',
-      rates: { input: 0.075, cacheRead: 0.015, cacheWrite: 0, output: 0.25 },
-    },
-    note: 'Cached-input storage is limited-time free; the promotion boundary is evaluated in Singapore time.',
-  },
   'gpt-5.6-sol': {
     providerLabel: 'OpenAI', displayName: 'GPT-5.6 Sol', source: 'https://developers.openai.com/api/docs/models/gpt-5.6-sol', sourceLabel: 'OpenAI Docs',
     standardRates: { input: 4, cacheRead: 0.4, cacheWrite: 5, output: 20 },
@@ -142,10 +127,44 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     standardRates: { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 },
     note: 'Cache read is 10% of input; cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $4/MTok.',
   },
+  // Mirrors token_telemetry.py's claude-sonnet-5-5 row: Anthropic's own
+  // migration guide states Sonnet 5.5 "has the same prices as Claude Sonnet 5".
+  'claude-sonnet-5-5': {
+    providerLabel: 'Anthropic', displayName: 'Claude Sonnet 5.5', source: 'https://platform.claude.com/docs/en/models/sonnet-5-5/overview', sourceLabel: 'Anthropic Sonnet 5.5 model page',
+    standardRates: { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 },
+    note: 'Same prices as Claude Sonnet 5. Cache read is 10% of input; cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $4/MTok.',
+  },
   'claude-opus-5': {
     providerLabel: 'Anthropic', displayName: 'Claude Opus 5', source: 'https://www.anthropic.com/news/claude-opus-5', sourceLabel: 'Anthropic Opus 5 announcement',
     standardRates: { input: 5, cacheRead: 0.5, cacheWrite: 6.25, output: 25 },
     note: 'Cache read is 10% of input; cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $10/MTok.',
+  },
+  // Mirrors token_telemetry.py's gemini rows. No cache-write token class:
+  // explicit caches bill storage per hour instead, which is not a per-token rate.
+  'gemini-3.8-flash': {
+    providerLabel: 'Google Gemini', displayName: 'Gemini 3.8 Flash', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash', sourceLabel: 'Gemini API pricing',
+    standardRates: { input: 1.5, cacheRead: 0.15, cacheWrite: null, output: 7.5 },
+    promotion: {
+      label: 'Introductory pricing', endsAt: '2027-01-01T00:00:00Z',
+      description: 'Introductory rates through 31 December 2026; standard pricing takes effect 1 January 2027.',
+      rates: { input: 0.75, cacheRead: 0.075, cacheWrite: null, output: 3.75 },
+    },
+    note: 'Output includes thinking tokens. Explicit-cache storage: $0.50/MTok/hour (intro), $1.00 from 2027.',
+  },
+  'gemini-3.6-flash': {
+    providerLabel: 'Google Gemini', displayName: 'Gemini 3.6 Flash', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-3.6-flash', sourceLabel: 'Gemini API pricing',
+    standardRates: { input: 1.5, cacheRead: 0.15, cacheWrite: null, output: 7.5 },
+    promotion: {
+      label: 'Introductory pricing', endsAt: '2027-01-01T00:00:00Z',
+      description: 'Introductory rates through 31 December 2026; standard pricing takes effect 1 January 2027.',
+      rates: { input: 0.75, cacheRead: 0.075, cacheWrite: null, output: 3.75 },
+    },
+    note: 'Output includes thinking tokens. Explicit-cache storage: $0.50/MTok/hour (intro), $1.00 from 2027.',
+  },
+  'gemini-3.1-pro-preview': {
+    providerLabel: 'Google Gemini', displayName: 'Gemini 3.1 Pro Preview', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-pro-preview', sourceLabel: 'Gemini API pricing',
+    standardRates: { input: 2, cacheRead: 0.2, cacheWrite: null, output: 12 },
+    note: 'Prompts over 200K tokens bill the whole request at $4 / $0.40 / $18. Batch halves input/output; cache reads stay at Standard. Storage $4.50/MTok/hour.',
   },
   'claude-fable-5-1': {
     providerLabel: 'Anthropic', displayName: 'Claude Fable 5.1', source: 'https://platform.claude.com/docs/en/models/fable-5-1/overview', sourceLabel: 'Anthropic Fable 5.1 model page',
@@ -172,22 +191,25 @@ export function translationPricingStatus(fields: readonly ConfigFieldState[], cl
   const model = configuredValue(fields, `translation.${provider}.model`).toLowerCase();
   const pricing = PRICING[model];
   if (!pricing) {
-    const labels: Readonly<Record<string, string>> = { glm: 'Z.AI GLM', minimax: 'MiniMax', qwen: 'Qwen / Model Studio', deepseek: 'DeepSeek', openai: 'OpenAI', anthropic: 'Anthropic' };
+    const labels: Readonly<Record<string, string>> = { qwen: 'Qwen / Model Studio', deepseek: 'DeepSeek', openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini' };
     return {
       provider, model, providerLabel: labels[provider] ?? (provider || 'Unknown provider'), displayName: model || 'No configured model', rates: null,
       rateLabel: 'Official API rates unavailable', condition: null, source: null, sourceLabel: null,
       cacheReadLabel: 'cache read',
       cacheWriteLabel: 'cache write',
-      note: model.startsWith('glm-5.3') ? 'Z.AI’s current public API pricing page does not publish GLM-5.3 token rates; a Coding Plan quota is not an API tariff.' : 'Add a first-party pricing entry before estimating this route.',
+      note: 'Add a first-party pricing entry before estimating this route.',
     };
   }
   const promotion = currentPromotion(pricing, clock);
   const explicitQwenCache = provider === 'qwen' && configuredValue(fields, 'translation.qwen.caching.explicit') === 'true';
-  const batch = (provider === 'openai' || provider === 'anthropic') && configuredValue(fields, `translation.${provider}.batch.enabled`) === 'true';
+  const batch = (provider === 'openai' || provider === 'anthropic' || provider === 'gemini') && configuredValue(fields, `translation.${provider}.batch.enabled`) === 'true';
   const baseRates = promotion?.rates ?? pricing.standardRates;
+  // Gemini 3.1 Pro's Batch table lists context caching "Same as Standard" —
+  // the one documented exception to the half-rate rule (token_telemetry.py agrees).
+  const batchCacheFactor = model.startsWith('gemini-3.1-pro') ? 1 : 0.5;
   const rates = batch ? {
     input: baseRates.input * 0.5,
-    cacheRead: baseRates.cacheRead === null ? null : baseRates.cacheRead * 0.5,
+    cacheRead: baseRates.cacheRead === null ? null : baseRates.cacheRead * batchCacheFactor,
     cacheWrite: baseRates.cacheWrite === null ? null : baseRates.cacheWrite * 0.5,
     output: baseRates.output * 0.5,
   } : baseRates;
@@ -197,8 +219,8 @@ export function translationPricingStatus(fields: readonly ConfigFieldState[], cl
     rates: explicitQwenCache && explicitCacheRead !== undefined ? { ...rates, cacheRead: explicitCacheRead } : rates,
     rateLabel: batch ? 'Batch API pricing' : promotion?.label ?? 'Standard API pricing',
     condition: promotion?.description ?? null,
-    cacheReadLabel: provider === 'glm' ? 'cached input' : explicitQwenCache ? 'explicit cache read' : provider === 'qwen' ? 'implicit cache read' : 'cache read',
-    cacheWriteLabel: provider === 'glm' ? 'cache storage' : 'cache write',
+    cacheReadLabel: explicitQwenCache ? 'explicit cache read' : provider === 'qwen' ? 'implicit cache read' : 'cache read',
+    cacheWriteLabel: 'cache write',
     source: pricing.source, sourceLabel: pricing.sourceLabel, note: pricing.note ?? null,
   };
 }

@@ -80,7 +80,7 @@ def _cache_preview(payload: Dict[str, Any], provider: str = "") -> tuple[str, st
     options = payload.get("prompt_cache_options") or (
         (payload.get("extra_body") or {}).get("prompt_cache_options")
     ) or {}
-    mode = str(options.get("mode") or ("enabled (implicit)" if str(provider).lower() == "glm" else "disabled"))
+    mode = str(options.get("mode") or "disabled")
     cache_key = str(payload.get("prompt_cache_key") or "")
     key_digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:12] if cache_key else "-"
     breakpoint_count = 0
@@ -104,10 +104,21 @@ def write_dry_run_prompt(
     """
     from src.Deepseek.common.token_telemetry import count_tokens
 
-    client_names = {"qwen": "QwenClient", "openai": "OpenAIClient", "glm": "GLMClient"}
+    client_names = {
+        "qwen": "QwenClient", "openai": "OpenAIClient",
+        "anthropic": "AnthropicClient", "gemini": "GeminiClient",
+    }
     client_name = client_names.get(str(provider).lower(), "DeepSeekClient")
     model = str(payload.get("model", ""))
-    input_items: List[Dict[str, Any]] = payload.get("input") or []
+    raw_input = payload.get("input") or []
+    # Gemini Interactions sends `input` as one string (the user turn) and the
+    # instruction as a top-level `system_instruction`; read both as messages
+    # rather than iterating a string's characters as if they were items.
+    input_items: List[Dict[str, Any]] = (
+        [{"role": "user", "content": raw_input}] if isinstance(raw_input, str) else list(raw_input)
+    )
+    if not payload.get("system") and payload.get("system_instruction"):
+        payload = {**payload, "system": payload["system_instruction"]}
     developer_items = [item for item in input_items if item.get("role") == "developer"]
     system_text = "\n".join(_content_to_text(item.get("content", "")) for item in developer_items)
     messages: List[Dict[str, Any]] = (
@@ -120,14 +131,24 @@ def write_dry_run_prompt(
     thinking = payload.get("thinking")
     reasoning = payload.get("reasoning")
     output_config = payload.get("output_config")
-    max_tokens = payload.get("max_tokens", payload.get("max_output_tokens"))
-    cache_mode, cache_key_digest, breakpoint_count = _cache_preview(payload, provider)
+    generation_config = payload.get("generation_config") if isinstance(payload.get("generation_config"), dict) else {}
+    max_tokens = payload.get("max_tokens", payload.get("max_output_tokens", generation_config.get("max_output_tokens")))
+    cache_mode, cache_key_digest, breakpoint_count = _cache_preview(
+        {**payload, "input": input_items}, provider
+    )
 
     combined_text = system_text + "\n".join(_content_to_text(m.get("content", "")) for m in messages if isinstance(m, dict))
     estimated_input_tokens = count_tokens(combined_text, model)
 
     if isinstance(reasoning, dict):
         thinking_line = f"mode={reasoning.get('mode', 'standard')}, effort={reasoning.get('effort', 'unspecified')}"
+    elif generation_config.get("thinking_level"):
+        thinking_line = (
+            f"thinking_level={generation_config['thinking_level']}, "
+            f"summaries={generation_config.get('thinking_summaries', 'none')}"
+        )
+        if payload.get("previous_interaction_id"):
+            thinking_line += f", previous_interaction_id={payload['previous_interaction_id']}"
     else:
         if isinstance(thinking, dict) and thinking.get("type") == "enabled":
             thinking_line = (

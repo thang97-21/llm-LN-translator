@@ -32,39 +32,10 @@ paths:
 # The final JSON-to-XML assembly is deterministic and atomic.
 # No Gemini, ChromaDB, or main-pipeline subprocess is involved.
 prep:
-  # The default is the direct MiniMax-M3 cache loop. The original DeepSeek
-  # unified, multi-turn, and parallel paths remain selectable recovery routes.
-  provider: deepseek                 # minimax | deepseek | glm | openai
-  minimax:
-    model: MiniMax-M3
-    endpoint: https://api.minimax.io/anthropic
-    api_key_env: MINIMAX_API_KEY
-    max_output_tokens: 512000
-    context_window: 1000000
-    http_timeout_seconds: 900
-    # Keep the static prefix + volume source package byte-identical across
-    # block calls. MiniMax-M3 uses passive prefix caching; explicit markers
-    # are reserved for a compatible M2.x model if both values are changed.
-    cache:
-      mode: passive                 # passive | explicit
-      threshold_tokens: 512
-    # False avoids spending another provider's budget behind the operator's
-    # back. Set true only when DeepSeek is an intentional recovery route.
-    fallback_to_deepseek: false
-
-  # GLM-5.3 prep tier through Z.AI's OpenAI-compatible cache loop.
-  glm:
-    model: glm-5.3-flash             # glm-5.3 | glm-5.3-flash
-    endpoint: https://api.z.ai/api/paas/v4
-    api_key_env: ZAI_API_KEY
-    max_output_tokens: 131072
-    context_window: 1000000
-    reasoning_effort: max
-    http_timeout_seconds: 900
-    cache:
-      mode: passive
-      threshold_tokens: 512
-    fallback_to_deepseek: false
+  # deepseek runs the cached multi-turn path (with the unified and parallel
+  # paths as selectable recovery routes); openai runs the Responses route
+  # below. Any other value is refused rather than falling through.
+  provider: deepseek                 # deepseek | openai
 
   # OpenAI Responses prep route. It reuses the DeepSeek prep prompt's block
   # schemas and JSON-node output contract, then submits every active prep block
@@ -268,8 +239,8 @@ translation:
   # `deepseek:`, `qwen:`, `openai:`, and `anthropic:` menus below.
   # ════════════════════════════════════════════════════════════════════════
 
-  # Phase 2 provider route: deepseek | qwen | openai | anthropic | glm.
-  provider: openai                 # deepseek | qwen | openai | anthropic | glm
+  # Phase 2 provider route: deepseek | qwen | openai | anthropic | gemini.
+  provider: anthropic                 # deepseek | qwen | openai | anthropic | gemini
 
   # Master prompt selection. The base prompt consolidates all 13 RAG module
   # policies inline — no external RAG modules, ChromaDB, or vector stores
@@ -598,70 +569,6 @@ translation:
       partial_prefix: true
 
   # ════════════════════════════════════════════════════════════════════════
-  # GLM CHAT COMPLETIONS ROUTE — Z.AI OpenAI-compatible API.
-  # GLM-5.3 is $1.40/$4.40 per MTok input/output; Flash is $0.075/$0.25
-  # (cached input $0.015) through 2026-09-09, after which its price rises.
-  # ════════════════════════════════════════════════════════════════════════
-  glm:
-    model: glm-5.3-flash             # glm-5.3 | glm-5.3-flash
-    endpoint: https://api.z.ai/api/paas/v4
-    api_key_env: ZAI_API_KEY
-    http_timeout_seconds: 600
-    master_prompt: src/GLM/prompts/master_prompt_glm_en.xml
-    generation:
-      max_output_tokens: 131072
-      temperature: 1.0
-      top_p: 0.95
-    reasoning:
-      # Deep Thinking is the standing policy: reasoning_effort=max on EVERY EPS band
-      # (Z.AI's own default and recommended setting for deep inference).
-      #
-      # This key is intended as the FALLBACK. The authoritative per-band value lives in
-      # src/GLM/prompts/eps_directives_glm.xml and is read by src/GLM/optimization.py.
-      # Changing this line alone will NOT change runtime behaviour — edit that file.
-      #
-      # KNOWN DEFECT (verified 2026-08-27): this key is currently UNREACHABLE.
-      # optimization.py::directive_for_band returns ("", "high") on a missing file or
-      # unknown band, and "high" already satisfies effort_for_band's membership test,
-      # so `configured` is never consulted. Measured:
-      #   effort_for_band("NOSUCHBAND", configured="max") -> "high"
-      # Consequence: if the directives file is lost, the route silently drops to "high"
-      # regardless of this setting. Fix belongs in optimization.py (return an empty
-      # sentinel on failure so the configured value can take over). See
-      # docs/glm-route-interface.md §5.
-      effort: max                    # low | high | max (GLM-5.3 accepts no others)
-    thinking:
-      enabled: true                  # GLM-5.3 cannot disable thinking
-      clear_thinking: true           # false requires exact reasoning_content replay
-    caching:
-      enabled: true                  # Z.AI implicit prefix caching; no cache markers
-      cache_monitor:
-        enabled: true
-        warn_threshold_cache_hit_ratio: 0.70
-    streaming:
-      enabled: true
-    conversation:
-      enabled: true
-      recent_verbatim_chapters: 2
-      persistence_file: .context/glm_conversation.json
-      context_window: 1000000
-      soft_notice_ratio: 0.60
-      compact_ratio: 0.75
-      hard_trim_ratio: 0.90
-    continuation:
-      enabled: true
-      max_continuations: 3
-    retry:
-      max_retries: 5
-      base_delay_ms: 500
-      max_delay_ms: 32000
-      jitter_factor: 0.25
-      max_429_retries: 3
-    optimizations:
-      eps_guidance: true
-      voice_block: true
-
-  # ════════════════════════════════════════════════════════════════════════
   # OPENAI RESPONSES ROUTE MENU — read by src/OpenAI/config.py when
   # provider: openai. The client uses the native OpenAI Responses API.
   # ════════════════════════════════════════════════════════════════════════
@@ -915,10 +822,13 @@ translation:
     # cost/latency trade the operator switches on explicitly.
     batch:
       enabled: true
-      # No anthropic-beta headers are ever sent on this route (sync or
-      # batch) — deliberately: a beta flag tied to a dated feature can go
-      # stale/unrecognized server-side and turn into a hard 400 on every
-      # request that carries it. Batch requests use the plain 128K ceiling.
+      # The only anthropic-beta header this route ever sends is
+      # advisor-tool-2026-03-01, and only while advisor.enabled is true (sync:
+      # client.py::generate; batch: agent.py, recorded per wave as `betas` in
+      # .context/anthropic_batch_state.json). Nothing else is sent: a beta flag
+      # tied to a dated feature can go stale server-side and turn into a hard
+      # 400 on every request carrying it. Batch requests use the plain 128K
+      # ceiling.
       # ── Wavefront ─────────────────────────────────────────────────────
       # Chapters per batch job. Every request in one wave shares a
       # byte-identical prefix — the cached system blocks plus the
@@ -1014,13 +924,16 @@ translation:
     # drift, locked-anchor collisions, register calls) in a single consult —
     # not two separate advisor pairings.
     advisor:
-      enabled: true            # ON for the claude-opus-5-5 executor with a
-                                  # claude-opus-5-5 advisor -- a pairing confirmed
-                                  # by live use (2026-09-24), not by Anthropic's
-                                  # compatibility table. First test volume: 3e35fe.
-      # The advisor model. Must be on Anthropic's executor/advisor
+      enabled: true             # ON for the claude-sonnet-5-5 executor with a
+                                  # claude-sonnet-5-5 advisor (listed pairing).
+                                  # Opus 5.5 -> Opus 5.5 was confirmed by live
+                                  # use (2026-09-24). First test volume: 3e35fe.
+      # The advisor model. Should be on Anthropic's executor/advisor
       # compatibility table for whichever `model` above is configured (see
-      # ADVISOR_COMPATIBILITY in client.py) -- fails fast at startup if not.
+      # ADVISOR_COMPATIBILITY in client.py). An unlisted pairing is NOT
+      # refused: startup logs a warning and the API has the final say (a 400
+      # on the first request if Anthropic really rejects it). Effort below
+      # "high" is the one advisor setting that still fails fast.
       #   claude-opus-4-8  -- plaintext advisor_result (readable), validated
       #                       in Runs 8-11. Requires executor claude-sonnet-5
       #                       (still fully supported, kept for exactly this).
@@ -1044,8 +957,15 @@ translation:
       # encrypted no matter which of these is chosen -- that executor forces
       # advisor_redacted_result unconditionally (see ADVISOR_COMPATIBILITY's
       # comment in client.py).
-      model: claude-opus-5-5
-      max_tokens: 5900          # validated in Run 8
+      # Re-checked against Anthropic's advisor-tool compatibility table on
+      # 2026-10-01: executor claude-sonnet-5-5 accepts Mythos 5.1, Fable 5.1,
+      # Mythos 5, Fable 5, Opus 5.5, Opus 5, and Sonnet 5.5. claude-sonnet-5
+      # (the previous value here) is NOT among them -- a 400 against this
+      # executor. Fable 5.1 is the newest generally listed model in that set
+      # and Anthropic's named pick for lifting a Sonnet executor; Mythos 5.1
+      # is also valid but absent from the public models overview.
+      model: claude-opus-5-5        # claude-opus-4-8 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1 | claude-opus-5-5 | claude-sonnet-5-5
+      max_tokens: 24000          # validated in Run 8
       max_uses: 2                # per-request cap (the tool has no per-conversation cap)
       max_pause_resumes: 2       # resend budget for stop_reason: pause_turn
       require_signal: true       # wire the tool in only for a chapter carrying
@@ -1206,6 +1126,143 @@ translation:
       # Anthropic's distinct overloaded_error/529 — tracked separately from
       # the general retry ceiling, same reasoning DeepSeek applies to its own.
       max_529_retries: 3
+
+    optimizations:
+      eps_guidance: true
+      voice_block: true
+
+  # ════════════════════════════════════════════════════════════════════════
+  # GEMINI (src/Gemini) — Google GenAI SDK (google-genai >= 2.3.0)
+  # ════════════════════════════════════════════════════════════════════════
+  # Sync path: Interactions API, one server-side conversation per volume
+  # (previous_interaction_id), implicit caching over it. Batch path:
+  # generateContent Batch API in waves, with an explicit CachedContent per
+  # wave when it pays. Select with translation.provider: gemini.
+  gemini:
+    model: gemini-4-argon          # gemini-4-argon | gemini-3.8-flash | gemini-3.6-flash | gemini-3.1-pro-preview
+    api_key_env: GEMINI_API_KEY      # falls back to GOOGLE_API_KEY
+    http_timeout_seconds: 900
+    master_prompt: src/Gemini/prompts/master_prompt_gemini_en.md
+    # standard | flex | priority. Flex bills at the Batch rate with relaxed
+    # latency; priority at ~1.8x Standard.
+    service_tier: standard
+
+    generation:
+      # 64K ceiling, and it INCLUDES thinking tokens. Kept at the maximum:
+      # an `incomplete` interaction with no visible text means thinking ate
+      # the whole budget (see continuation.retry_lower_thinking_on_empty).
+      max_output_tokens: 65536
+      # temperature / top_p / top_k are intentionally absent. Google
+      # recommends defaults on Gemini 3; lowering temperature can cause
+      # looping. The client never sends them.
+
+    thinking:
+      # low | medium | high on 3.8 Flash and 3.1 Pro ("minimal" is a 400 on
+      # 3.8 Flash); 3.6 Flash also accepts minimal. gemini-4-argon: medium |
+      # high only (medium is its API default). Validated at startup.
+      # 3.8 Flash defaults to medium on the API; high is the literary default
+      # here, pending a sweep on this route's own chapters.
+      level: high
+      # auto returns thought summaries (THINKING/*.md); none suppresses them.
+      summaries: auto
+
+    streaming:
+      # Streams for connection liveness, then reads the stored interaction
+      # back with interactions.get() -- lossless, unlike reassembled deltas.
+      enabled: true
+
+    # ── Conversation (server-side chain + local ledger) ─────────────────────
+    conversation:
+      enabled: true
+      persistence_file: .context/gemini_conversation.json
+      # Chapters kept verbatim when the ledger is compacted (and replayed in a
+      # rebase / in batch contents).
+      recent_verbatim_chapters: 3
+      context_window: 1000000
+      soft_notice_ratio: 0.50
+      compact_ratio: 0.70
+      # Hard ceiling on chained input tokens; 0 = none. Defaults to 180000 on
+      # gemini-3.1-pro-preview, under the 200k tier that doubles input price.
+      # max_chain_input_tokens: 0
+      summary_head_chars: 240
+      summary_tail_chars: 480
+      previous_chapter_tail_chars: 1200
+
+    # ── Long Context + Long Decode (gemini-4-argon ONLY) ────────────────────
+    # Inert on every other model regardless of these switches.
+    long_context:
+      enabled: true
+      # One window SHARED by input, thinking and output. The ledger compacts
+      # against (context_window - output reservation), and the reservation
+      # is the active output ceiling -- long_decode.max_output_tokens when
+      # long decode is on. Overrides conversation.context_window on Argon.
+      context_window: 1048576
+    long_decode:
+      enabled: true
+      # Must exceed 65536 or long decode stays off. Sent with background=true
+      # (foreground requests above 64K are a 400) and clamped per request to
+      # the window minus the estimated input. Not "the rest of the window":
+      # the model ignores length targets and every token bills as output.
+      max_output_tokens: 262144
+      poll_seconds: 10
+      max_wait_hours: 24             # background interactions run up to 24h
+      max_consecutive_poll_failures: 10
+
+    # ── Explicit context caching (batch path only) ──────────────────────────
+    # Interactions has no explicit caching; the sync path uses implicit
+    # caching through the chain. Batch waves put their shared prefix (system
+    # instruction + replayed chapters) in one CachedContent when the estimated
+    # saving beats the hourly storage cost by break_even_margin.
+    caching:
+      enabled: true
+      mode: auto                     # auto | always | never
+      min_tokens: 4096               # API minimum for every supported model
+      ttl_seconds: 3600              # extended while the job runs; deleted on landing
+      expected_wave_hours: 1.0
+      break_even_margin: 1.5
+      persistence_file: .context/gemini_cache_state.json
+      cache_monitor:
+        enabled: true
+        warn_threshold_cache_hit_ratio: 0.60
+        warn_threshold_prefix_recovery: 0.80
+
+    # ── Batch API (generateContent) ─────────────────────────────────────────
+    batch:
+      enabled: false
+      wave_size: 4                   # 1 = full sequential continuity at batch prices
+      seed_chapters: 1
+      seed_via_batch: true
+      poll_seconds: 60
+      completion_window: 48h         # JOB_STATE_EXPIRED fires at 48h
+      inline_limit_bytes: 16777216   # larger waves go through an uploaded JSONL file
+      persistence_file: .context/gemini_batch_state.json
+      # Batch-only: Interactions exposes no safety_settings, generateContent
+      # does. Leave empty for API defaults.
+      # safety_settings:
+      #   - {category: HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: BLOCK_ONLY_HIGH}
+      safety_settings: []
+
+    telemetry:
+      enabled: true
+      cache_quality: true
+
+    fidelity_gate:
+      enabled: true
+      block_on: [structural]         # missing | drifted | structural
+      ratio_tolerance: 0.35
+
+    continuation:
+      enabled: true
+      max_continuations: 3
+      retry_lower_thinking_on_empty: true
+
+    retry:
+      max_retries: 5
+      base_delay_ms: 1000
+      max_delay_ms: 60000
+      jitter_factor: 0.25
+      max_429_retries: 4             # RESOURCE_EXHAUSTED
+      max_503_retries: 4             # UNAVAILABLE (overloaded)
 
     optimizations:
       eps_guidance: true

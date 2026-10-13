@@ -61,15 +61,16 @@ export function ProofreadingPanel({ fields, notice }: { fields: readonly ConfigF
   const state = proofreadingState(fields);
   const provider = activeProvider(fields);
   const label = (path: string, raw: string) => { const field = fields.find((item) => item.path === path); return field ? formatConfigValue(field, raw) : raw; };
-  const status = state.enabled ? (state.blocker ? 'ON — INVALID' : 'ON') : state.locked ? 'LOCKED' : 'off';
-  const tone = state.enabled ? (state.blocker ? 'bad' : 'good') : state.locked ? 'warn' : 'neutral';
+  const status = state.enabled ? (state.blocker ? 'ON — INVALID' : state.warning ? 'ON — UNVERIFIED PAIRING' : 'ON') : 'off';
+  const tone = state.enabled ? (state.blocker ? 'bad' : state.warning ? 'warn' : 'good') : 'neutral';
   return <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={toneColor(tone)} paddingX={1}>
     <Text bold>Proofreading Mode · <Text color={toneColor(tone)}>{status}</Text></Text>
     <Text wrap="truncate-end">  Executor: {label(PROOFREADING_PATHS.executor, state.executor) || '—'} · Advisor: {label(PROOFREADING_PATHS.advisor, state.advisor) || '—'}</Text>
-    {state.blocker ? <Text color="yellow" wrap="truncate-end">  {state.blocker}</Text> : null}
+    {state.blocker ? <Text color="red" wrap="truncate-end">  {state.blocker}</Text> : null}
+    {state.warning ? <Text color="yellow" wrap="truncate-end">  Warning: {state.warning}</Text> : null}
     {provider !== 'anthropic' ? <Text color="gray" wrap="truncate-end">  Anthropic route only. The current provider is {provider || 'unset'}; the setting is kept for when you switch.</Text> : null}
     {notice ? <Text color={toneColor(notice.ok ? 'good' : 'bad')} wrap="truncate-end">  {notice.message}</Text> : null}
-    <Text color="gray">  Press p to toggle. Saved to config.yaml; Anthropic's official pairings only.</Text>
+    <Text color="gray">  Press p to toggle. Saved to config.yaml; unlisted pairings save with a warning.</Text>
   </Box>;
 }
 

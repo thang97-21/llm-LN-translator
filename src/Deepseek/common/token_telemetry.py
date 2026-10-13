@@ -150,10 +150,42 @@ PRICING_PER_MTOK: Dict[str, Dict[str, float]] = {
     # fallback (the per-column MAX across sonnet-5/opus-5/fable-5-1), which
     # priced its output at fable-5-1's $50/MTok -- double the real rate.
     "claude-opus-4-8":  {"cache_hit": 0.50, "cache_miss": 5.00, "cache_write": 6.25,  "cache_write_1h": 10.00, "output": 25.00},
-    # Z.AI GLM-5.3 pricing (USD / 1M tokens), verified 2026-08-27. Cached
-    # input storage is limited-time free, so it is not a token-billed write.
-    "glm-5.3":       {"cache_hit": 0.26,  "cache_miss": 1.40, "cache_write": 0.0, "output": 4.40},
-    "glm-5.3-flash": {"cache_hit": 0.03,  "cache_miss": 0.15, "cache_write": 0.0, "output": 0.50},
+    # Google Gemini (USD / 1M tokens), verified 2026-10-12 against
+    # ai.google.dev/gemini-api/docs/pricing. Output INCLUDES thinking tokens --
+    # the Gemini route bills total_output_tokens + total_thought_tokens at this
+    # rate. There is no cache WRITE token charge on Gemini; explicit caches
+    # bill storage per hour instead (cache_storage_hr, $/MTok/hour), which
+    # src/Gemini/caching.py logs as its own row. These are the STANDARD rates
+    # from 2027-01-01; the introductory rates in force until then are in
+    # _GEMINI_FLASH_INTRO_RATES and selected by pricing_at.
+    "gemini-3.8-flash":       {"cache_hit": 0.15, "cache_miss": 1.50, "cache_write": 0.0, "output": 7.50,  "cache_storage_hr": 1.00},
+    "gemini-3.6-flash":       {"cache_hit": 0.15, "cache_miss": 1.50, "cache_write": 0.0, "output": 7.50,  "cache_storage_hr": 1.00},
+    # <=200k-token prompts; the >200k tier is applied in _rates_for_model.
+    "gemini-3.1-pro-preview": {"cache_hit": 0.20, "cache_miss": 2.00, "cache_write": 0.0, "output": 12.00, "cache_storage_hr": 4.50},
+    # Gemini 4 Argon, verified 2026-10-14: rates "starting December 1, 2026"
+    # (the introductory rows are _GEMINI_ARGON_INTRO_RATES). No >200k tier;
+    # implicit caching only -- explicit caching is not supported, so no
+    # storage column is billed. Batch/Flex are exactly half on every column.
+    "gemini-4-argon":         {"cache_hit": 0.20, "cache_miss": 4.00, "cache_write": 0.0, "output": 20.00, "cache_storage_hr": 0.0},
+}
+
+# Gemini 3.8 / 3.6 Flash introductory pricing, "through December 31, 2026";
+# standard pricing (the table rows above) "takes effect January 1, 2027".
+_GEMINI_FLASH_INTRO_END = datetime(2027, 1, 1, tzinfo=timezone.utc)
+_GEMINI_FLASH_INTRO_RATES = {
+    "cache_hit": 0.075, "cache_miss": 0.75, "cache_write": 0.0, "output": 3.75, "cache_storage_hr": 0.50,
+}
+# Gemini 4 Argon's lower rates apply "through November 30, 2026", so the
+# switch is the first instant of December 1 (UTC).
+_GEMINI_ARGON_INTRO_END = datetime(2026, 12, 1, tzinfo=timezone.utc)
+_GEMINI_ARGON_INTRO_RATES = {
+    "cache_hit": 0.10, "cache_miss": 2.00, "cache_write": 0.0, "output": 10.00, "cache_storage_hr": 0.0,
+}
+# Gemini 3.1 Pro bills a prompt over 200k tokens at a higher tier, on the
+# WHOLE request -- not only the tokens past the threshold.
+_GEMINI_PRO_LONG_CONTEXT_THRESHOLD = 200_000
+_GEMINI_PRO_LONG_CONTEXT_RATES = {
+    "cache_hit": 0.40, "cache_miss": 4.00, "cache_write": 0.0, "output": 18.00, "cache_storage_hr": 4.50,
 }
 
 # Message Batches API discount. "50% cost reduction on all token usage"
@@ -182,8 +214,6 @@ _QWEN_EXPLICIT_CACHE_READ_PER_MTOK = {
     "qwen3.7-plus": 0.032,
     "qwen3.7-flash": 0.003,
 }
-_GLM_FLASH_PROMOTION_END = datetime(2026, 9, 9, 16, tzinfo=timezone.utc)
-_GLM_FLASH_PROMOTION_RATES = {"cache_hit": 0.015, "cache_miss": 0.075, "cache_write": 0.0, "output": 0.25}
 
 
 def deepseek_pricing_status(now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -257,11 +287,29 @@ def _rates_for_model(
                 "output": rates["output"] * 1.5,
             }
         return rates
-    if name == "glm-5.3-flash":
+    if name.startswith("gemini-"):
+        if name.startswith("gemini-3.1-pro"):
+            if int(input_tokens) > _GEMINI_PRO_LONG_CONTEXT_THRESHOLD:
+                return _GEMINI_PRO_LONG_CONTEXT_RATES
+            return PRICING_PER_MTOK["gemini-3.1-pro-preview"]
+        if name.startswith("gemini-4-argon"):
+            # Routed before the Flash fallback below, which would bill Argon
+            # at roughly a third of its real price.
+            at = pricing_at or datetime.now(timezone.utc)
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=timezone.utc)
+            if at.astimezone(timezone.utc) < _GEMINI_ARGON_INTRO_END:
+                return _GEMINI_ARGON_INTRO_RATES
+            return PRICING_PER_MTOK["gemini-4-argon"]
+        model = "gemini-3.6-flash" if name.startswith("gemini-3.6-flash") else "gemini-3.8-flash"
+        # An unrecognized gemini-* id falls to 3.8 Flash's rates -- the
+        # route's default model, and no cheaper than any Flash tier listed.
         at = pricing_at or datetime.now(timezone.utc)
         if at.tzinfo is None:
             at = at.replace(tzinfo=timezone.utc)
-        return _GLM_FLASH_PROMOTION_RATES if at.astimezone(timezone.utc) < _GLM_FLASH_PROMOTION_END else PRICING_PER_MTOK[name]
+        if at.astimezone(timezone.utc) < _GEMINI_FLASH_INTRO_END:
+            return _GEMINI_FLASH_INTRO_RATES
+        return PRICING_PER_MTOK[model]
     if name.startswith("qwen"):
         if "flash" in name:
             model = "qwen3.7-flash"
@@ -298,10 +346,6 @@ def _rates_for_model(
             column: max(PRICING_PER_MTOK[model][column] for model in _ANTHROPIC_MODELS)
             for column in ("cache_hit", "cache_miss", "cache_write", "output")
         }
-    if name.startswith("glm-5.3-flash"):
-        return PRICING_PER_MTOK["glm-5.3-flash"]
-    if name.startswith("glm-5.3"):
-        return PRICING_PER_MTOK["glm-5.3"]
     model = "deepseek-v4-flash" if "flash" in name else "deepseek-v4-pro"
     return DEEPSEEK_PRICING_PER_MTOK[model][deepseek_pricing_status(pricing_at)["period"]]
 
@@ -342,8 +386,8 @@ def cost_breakdown_usd(
     ``cache_ttl`` selects the cache-write rate: "5m" (1.25x input) or "1h"
     (2x). Ignored by models with no 1h column.
 
-    ``pricing_at`` selects DeepSeek's clock-sensitive tariff and the
-    date-bounded GLM-5.3-Flash promotion. Other providers ignore it.
+    ``pricing_at`` selects DeepSeek's clock-sensitive tariff and Gemini's
+    date-bounded introductory rates. Other providers ignore it.
 
     ``batch`` marks a call served by a provider's Batch API (Anthropic Message
     Batches or OpenAI Batch), which bills at half rate. It scales the rates rather than the total, so the
@@ -355,7 +399,16 @@ def cost_breakdown_usd(
     rate_status = deepseek_pricing_status(pricing_at) if is_deepseek else None
     rates = _rates_for_model(model_name, input_tokens=input_tokens, pricing_at=pricing_at, cache_pricing_mode=cache_pricing_mode)
     if batch:
-        rates = {column: float(rate) * _BATCH_DISCOUNT for column, rate in rates.items()}
+        # Gemini 3.1 Pro's Batch table lists context caching as "Same as
+        # Standard", the one documented exception to the half-rate rule; and
+        # cache STORAGE is never batch-discounted on any Gemini model.
+        keep = {"cache_storage_hr"}
+        if model_name_normalized.startswith("gemini-3.1-pro"):
+            keep.add("cache_hit")
+        rates = {
+            column: float(rate) * (1.0 if column in keep else _BATCH_DISCOUNT)
+            for column, rate in rates.items()
+        }
     uncached_input = max(
         0,
         int(input_tokens)

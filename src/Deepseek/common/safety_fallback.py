@@ -55,7 +55,7 @@ _BLOCK_OWNER = "safety_fallback"
 # Every provider's AnthropicAPIError-style base class stamps one of these as
 # its generic, un-specific default `code` when no real code was extracted.
 # grab_refusal_code() must not report one of these as if it were meaningful.
-_GENERIC_PROVIDER_ERROR_CODES = {"qwen_api_error", "anthropic_api_error", "openai_api_error"}
+_GENERIC_PROVIDER_ERROR_CODES = {"qwen_api_error", "anthropic_api_error", "openai_api_error", "gemini_api_error"}
 
 # QC audit artifact written to WORK/<vol_id>/QC/ on every fallback firing.
 _QC_ARTIFACT_NAME = "inheritance_translator.json"

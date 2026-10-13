@@ -365,75 +365,6 @@ def _finalize_and_write(
     }
 
 
-def _run_cache_loop_prep(volume_id: str, series_id: Optional[str], prep_cfg: Dict[str, Any], provider: str) -> Dict[str, Any]:
-    """Run the JSON-fragment cache loop and atomically merge validated XML."""
-    from src.Deepseek.prep import prep_cache_client as cache_client
-
-    work_dir = WORK_DIR / volume_id
-    context_path = work_dir / "context.xml"
-    if not context_path.exists():
-        raise PrepError(f"No context.xml at {context_path} — run extract first.")
-    existing_context_xml = context_path.read_text(encoding="utf-8")
-    chapters = _read_jp_chapters(work_dir)
-    provider_cfg = prep_cfg.get(provider, {}) or {}
-    api_style = "anthropic" if provider == "minimax" else "openai"
-    model = str(provider_cfg.get("model", "MiniMax-M3" if provider == "minimax" else "glm-5.3"))
-    args = type("CacheArgs", (), {})()
-    args.vol_id = volume_id
-    args.series_id = series_id or ""
-    args.provider = provider
-    args.blocks = None
-    args.web_results_file = ""
-    args.thinking_dir = str(work_dir / "THINKING" / "prep")
-    args.base_url = str(provider_cfg.get("endpoint", "https://api.minimax.io/anthropic" if provider == "minimax" else "https://api.z.ai/api/paas/v4"))
-    args.api_key_env = str(provider_cfg.get("api_key_env", "MINIMAX_API_KEY" if provider == "minimax" else "ZAI_API_KEY"))
-    args.api_style = api_style
-    args.model = model
-    args.max_tokens = int(provider_cfg.get("max_output_tokens", cache_client.MODEL_PROFILES.get(model, {}).get("max_output", 131072)))
-    args.reasoning_split = False if provider == "glm" else True
-    args.no_reasoning_split = provider == "glm"
-    args.reasoning_effort = str(provider_cfg.get("reasoning_effort", "high" if provider == "glm" else "max"))
-    args.prefix_file = str(cache_client.REPO / ".dsh" / "prep" / ("prefix_glm.md" if provider == "glm" else "prefix.md"))
-    args.fallback_base_url = str(prep_cfg.get("endpoint", "https://api.deepseek.com"))
-    args.fallback_api_key_env = str(prep_cfg.get("api_key_env", "DEEPSEEK_API_KEY"))
-    args.fallback_api_style = "openai"
-    args.fallback_model = str(prep_cfg.get("model", "deepseek-v4-pro"))
-    args.fallback_max_tokens = int(prep_cfg.get("max_output_tokens", 256000))
-    args.cache_mode = str((provider_cfg.get("cache") or {}).get("mode", "passive"))
-    args.retries = 1
-    args.retry_delay = 2.0
-    args.timeout = int(provider_cfg.get("http_timeout_seconds", 900))
-
-    prefix = cache_client.PREFIX_FILE.read_text(encoding="utf-8")
-    source_package, _ = cache_client.build_source_package(work_dir)
-    fragments, _, failed, _ = cache_client.run_blocks(args, prefix, source_package, work_dir, fallback=False)
-    if failed:
-        raise PrepError(f"{provider} cache-loop prep failed for blocks: {', '.join(failed)}")
-
-    root = ET.fromstring(existing_context_xml)
-    for block in cache_client.BLOCKS:
-        if block["name"] == "opf_metadata" and provider == "glm":
-            continue  # left as extraction populated it; not re-fetched for GLM
-        fragment = fragments.get(block["name"])
-        if not fragment or fragment.get("status") != "completed" or not fragment.get("xml"):
-            raise PrepError(f"{provider} returned no completed XML fragment for {block['name']}.")
-        try:
-            element = ET.fromstring(str(fragment["xml"]))
-        except ET.ParseError as exc:
-            raise PrepError(f"{provider} returned malformed XML for {block['name']}: {exc}") from exc
-        if element.tag != block["name"]:
-            raise PrepError(f"{provider} returned <{element.tag}> for {block['name']}.")
-        _replace_prep_block(root, element)
-
-    bible_dir = Path(prep_cfg.get("bible_dir", "bibles/"))
-    if not bible_dir.is_absolute():
-        from src.Deepseek.common.config import PIPELINE_ROOT
-        bible_dir = PIPELINE_ROOT / bible_dir
-    bible_match = discover_series_bible(existing_context_xml, bible_dir, series_id)
-    resolved_series_id = bible_match[0] if bible_match else series_id
-    return _finalize_and_write(work_dir, context_path, root, resolved_series_id=resolved_series_id, chapters=chapters, bible_match=bible_match, generated_by=f"{provider}_prep_cache")
-
-
 def _replace_prep_block(root: ET.Element, new_element: ET.Element) -> None:
     for index, child in enumerate(root):
         if child.tag == new_element.tag:
@@ -474,8 +405,14 @@ def run_prep(
         return run_openai_prep(
             volume_id, series_id=series_id, force_rerun=force_rerun
         )
-    if selected_provider in {"minimax", "glm"}:
-        return _run_cache_loop_prep(volume_id, series_id, prep_cfg, selected_provider)
+    if selected_provider != "deepseek":
+        # Fail loud: everything below is DeepSeek and bills as such, so a
+        # stale config naming a retired route (minimax, glm) must not fall
+        # through into it.
+        raise PrepError(
+            f"Unsupported prep provider: {selected_provider!r}; expected deepseek or openai "
+            "(the MiniMax and GLM cache-loop prep routes are retired)."
+        )
 
     multi_turn_cfg = prep_cfg.get("multi_turn", {}) or {}
     parallel_cfg = prep_cfg.get("parallel", {}) or {}

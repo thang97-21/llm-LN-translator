@@ -185,7 +185,7 @@ function humanizeConfigKey(key: string): string {
 
 // Keep endpoint labels meaningful across the three provider-specific transports;
 // unknown custom endpoints remain visible verbatim rather than being mislabeled.
-function humanizeConfigValue(key: string, value: string): { text: string; boolState: 'on' | 'off' | null } {
+export function humanizeConfigValue(key: string, value: string): { text: string; boolState: 'on' | 'off' | null } {
   if (key === 'endpoint') {
     if (value.includes('api.openai.com')) return { text: 'OpenAI Responses', boolState: null };
     if (value.includes('dashscope')) return { text: 'Qwen Anthropic Messages', boolState: null };
@@ -207,6 +207,7 @@ function humanizeConfigValue(key: string, value: string): { text: string; boolSt
   if (value === 'gpt-5.6-terra') return { text: 'GPT-5.6 Terra', boolState: null };
   if (value === 'gpt-5.6-luna') return { text: 'GPT-5.6 Luna', boolState: null };
   if (value === 'claude-opus-5-5' || value === 'claude-opus-5.5') return { text: 'Claude Opus 5.5', boolState: null };
+  if (value === 'claude-sonnet-5-5' || value === 'claude-sonnet-5.5') return { text: 'Claude Sonnet 5.5', boolState: null };
   if (value === 'claude-sonnet-5') return { text: 'Claude Sonnet 5', boolState: null };
   if (value === 'claude-opus-5') return { text: 'Claude Opus 5', boolState: null };
   if (value === 'claude-fable-5-1') return { text: 'Claude Fable 5.1', boolState: null };

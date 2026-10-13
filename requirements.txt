@@ -9,6 +9,9 @@
 # newer-generation Claude-5 features. 0.125.0 is current as of 2026-08-20.
 anthropic>=0.100.0
 openai>=2.0.0
+# src/Gemini: the Interactions API (client.interactions) ships in google-genai
+# 2.3.0+; also provides the generateContent Batch API and explicit caching.
+google-genai>=2.3.0
 
 # YAML configuration
 pyyaml>=6.0

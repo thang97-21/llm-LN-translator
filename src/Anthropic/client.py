@@ -134,9 +134,10 @@ def normalize_model_id(model: str) -> str:
 # claude-opus-5-5 is the one row NOT sourced from Anthropic's table (which,
 # re-checked 2026-09-23, still carries no row for it). The Opus 5.5 advisor
 # was confirmed working against an Opus 5.5 executor by live use on
-# 2026-09-24, so exactly that pairing is admitted -- and nothing wider. Other
-# advisors for this executor stay rejected until the table or a live test
-# vouches for them; a sibling row is not evidence.
+# 2026-09-24, so exactly that pairing is admitted -- and nothing wider. An
+# advisor missing from a row is not refused: _validate_advisor_config logs a
+# warning and lets the API be the judge. A sibling row is still not evidence,
+# so nothing is added here without the table or a live test vouching for it.
 #
 # TWO SEPARATE ROWS FOR TWO SEPARATE EXECUTORS -- do not merge them. Both
 # claude-sonnet-5 and claude-sonnet-5-5 are live, supported executors
@@ -285,10 +286,10 @@ class AnthropicClient:
         }
 
     def _validate_advisor_config(self, cfg: Dict[str, Any]) -> None:
-        """Fail fast on a broken advisor/web_search config, matching the
-        existing SUPPORTED_MODELS fail-fast pattern above -- discovering an
-        invalid pairing or a silently-defeated escalation design as a live 400
-        or a dead feature mid-volume is exactly what this guards against."""
+        """Check the advisor/web_search config at startup. An executor/advisor
+        pairing outside ADVISOR_COMPATIBILITY only warns (the API is the real
+        authority on pairings); an effort below "high" still fails fast, since
+        that silently defeats escalation rather than failing loudly."""
         advisor_cfg = cfg.get("advisor", {}) or {}
         advisor_enabled = bool(advisor_cfg.get("enabled", False))
         websearch_cfg = cfg.get("web_search", {}) or {}
@@ -297,19 +298,27 @@ class AnthropicClient:
         if advisor_enabled:
             advisor_model = normalize_model_id(str(advisor_cfg.get("model", "claude-opus-4-8")))
             valid_advisors = ADVISOR_COMPATIBILITY.get(self.model, ())
+            # A pairing outside ADVISOR_COMPATIBILITY is a WARNING, not a
+            # refusal. The table trails reality (Opus 5.5 advising Opus 5.5 was
+            # live-confirmed before Anthropic listed it), so an unlisted pair
+            # gets to run; if the API really rejects it, the 400 lands on the
+            # first request -- loud, cheap, and the actual source of truth.
             if not valid_advisors:
-                # A generic "valid advisors: ()" reads like a bug in this table;
-                # the truth is that Anthropic documents no pairing at all.
-                raise ValueError(
-                    f"Anthropic's advisor-tool compatibility table documents no advisor for "
-                    f"executor {self.model!r}; set translation.anthropic.advisor.enabled: false "
-                    "(or choose an executor the table lists)."
+                logger.warning(
+                    "[ANTHROPIC] advisor pairing unverified: ADVISOR_COMPATIBILITY has no row for "
+                    "executor %r (advisor %r). Proceeding; expect a 400 on the first request if "
+                    "Anthropic does not support it.",
+                    self.model,
+                    advisor_model,
                 )
-            if advisor_model not in valid_advisors:
-                raise ValueError(
-                    f"translation.anthropic.advisor.model={advisor_model!r} is not a valid advisor "
-                    f"for executor {self.model!r}. Valid advisors for this executor: {valid_advisors}. "
-                    "See Anthropic's advisor-tool Model compatibility table."
+            elif advisor_model not in valid_advisors:
+                logger.warning(
+                    "[ANTHROPIC] advisor pairing unverified: translation.anthropic.advisor.model=%r "
+                    "is not in ADVISOR_COMPATIBILITY for executor %r (listed: %s). Proceeding; expect "
+                    "a 400 on the first request if Anthropic does not support it.",
+                    advisor_model,
+                    self.model,
+                    ", ".join(valid_advisors),
                 )
             thinking_cfg = cfg.get("thinking", {}) or {}
             effort = str(thinking_cfg.get("effort", "high") or "high")

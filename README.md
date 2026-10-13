@@ -1,10 +1,10 @@
-# LLM Translator - DeepSeek/Qwen/OpenAI/Anthropic/Z.AI-Powered
+# LLM Translator - DeepSeek/Qwen/OpenAI/Anthropic/Gemini-Powered
 
 **Selectable-provider pipeline** for Japanese → English light novel translation.
 Extract, prep, translate, QC, build — and remember the series for next time.
 
 Phase 2 selects one isolated translation route through `translation.provider`:
-`deepseek`, `qwen`, `openai`, `anthropic`, or `glm`. Each route owns its native
+`deepseek`, `qwen`, `openai`, `anthropic`, or `gemini`. Each route owns its native
 client, prompt, conversation ledger, cache policy, continuation behavior, and
 error handling; selecting one does not silently alter any of the others.
 
@@ -17,7 +17,7 @@ decisions inherited rather than reinvented. See
 
 ## Navigation
 
-- [LLM Translator - DeepSeek/Qwen/OpenAI/Anthropic/Z.AI-Powered](#llm-translator---deepseekqwenopenaianthropiczai-powered)
+- [LLM Translator - DeepSeek/Qwen/OpenAI/Anthropic/Gemini-Powered](#llm-translator---deepseekqwenopenaianthropicgemini-powered)
   - [Navigation](#navigation)
   - [What It Is](#what-it-is)
   - [What It Is NOT](#what-it-is-not)
@@ -77,7 +77,7 @@ venv\Scripts\activate   # Windows
 pip install -r requirements.txt
 
 # 4. Set your API key(s) in .env, matching whichever provider(s) you use:
-#    DEEPSEEK_API_KEY, QWEN_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, ZAI_API_KEY
+#    DEEPSEEK_API_KEY, QWEN_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY
 
 # 5. Drop an EPUB in raw/
 copy "C:\path\to\your-light-novel.epub" raw\      # Windows
@@ -124,7 +124,7 @@ raw/                          ← Drop EPUBs here
     Sixteen JSON-node turns assembled deterministically into context.xml
     │
     ▼
-[Phase 2: Translator]         ← src/Deepseek/, src/Qwen/, src/OpenAI/, src/Anthropic/, src/GLM/
+[Phase 2: Translator]         ← src/Deepseek/, src/Qwen/, src/OpenAI/, src/Anthropic/, src/Gemini/
     One isolated route per provider — own client, prompt, conversation ledger, cache policy
     │
     ▼
@@ -157,7 +157,7 @@ configured to call.
 | Qwen | `src/Qwen/` | Native thinking with a configurable token budget |
 | OpenAI | `src/OpenAI/` | Native Responses API (not a compatibility wrapper) with encrypted-reasoning replay and cache telemetry. See [OpenAI Responses](#openai-responses--application-and-cache-telemetry) |
 | Anthropic | `src/Anthropic/` | **Proofreading Mode** (Anthropic's beta advisor tool) as an in-loop proofreader and validator, plus opt-in `web_search`. See [Proofreading Mode](#proofreading-mode--powered-by-anthropics-advisor-tool) |
-| Z.AI | `src/GLM/` | Deep Thinking reasoning mode |
+| Google Gemini | `src/Gemini/` | Interactions API server-side conversation with implicit caching; Long Context + Long Decode (background, >64K output) on Gemini 4 Argon |
 
 Every route receives the same prepared `context.xml` (voice guidance,
 terminology locks, scene/emotional guidance) and enforces the same
@@ -450,7 +450,7 @@ One control surface per provider in `config.yaml`, selected by
 
 ```yaml
 translation:
-  provider: deepseek        # deepseek | qwen | openai | anthropic | glm
+  provider: deepseek        # deepseek | qwen | openai | anthropic | gemini
 
   deepseek:
     model: deepseek-v4-pro
@@ -487,7 +487,7 @@ mtls/
 │   ├── Qwen/                    ← Qwen route
 │   ├── OpenAI/                  ← OpenAI Responses route
 │   ├── Anthropic/               ← Anthropic Messages route
-│   ├── GLM/                     ← OpenAI Messages route
+│   ├── Gemini/                  ← Gemini Interactions route
 │   ├── utility/
 │   │   ├── librarian/           ← Phase 1: EPUB extraction
 │   │   ├── prep/                ← context.xml builder

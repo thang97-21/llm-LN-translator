@@ -50,7 +50,7 @@ D:/MTLS/
 ├── output/                 # Final built EPUBs (+ optional .xtc/.xtch)
 ├── bibles/                 # Cross-volume series continuity (term_lock.json, verbatim_anchors.json, series_pack.json) — created on first write
 ├── dev/                    # Reference material, not shipped logic (RAGs/, integration notes, font assets)
-├── tests/                  # test_deepseek_pricing.py, test_glm_provider.py, test_openai_provider.py, test_qwen_provider.py (no dedicated DeepSeek or Anthropic *provider* file — see Known Gaps)
+├── tests/                  # test_deepseek_pricing.py, test_gemini_route.py, test_openai_provider.py, test_qwen_provider.py (no dedicated DeepSeek or Anthropic *provider* file — see Known Gaps)
 ├── src/
 │   ├── __init__.py
 │   ├── Deepseek/           # DeepSeek Phase-2 route + ALL shared cross-provider infrastructure
@@ -61,11 +61,11 @@ D:/MTLS/
 │   ├── Qwen/               # Qwen Phase-2 route (client, agent, conversation, safety_fallback, prompts/)
 │   ├── OpenAI/              # OpenAI Responses Phase-2 route (client, agent, conversation, batch, response, prompts/)
 │   ├── Anthropic/          # Anthropic Messages Phase-2 route (client, agent, conversation, batch, response, prompts/)
-│   ├── GLM/                # Z.AI GLM Phase-2 route (client, agent, conversation, prompts/) — Chat Completions
+│   ├── Gemini/             # Gemini Interactions Phase-2 route (client, agent, conversation, batch, caching, response, prompts/)
 │   ├── builder/             # Phase-4 EPUB assembly + device profiles + XTC/XTCH export
 │   └── utility/
 │       ├── librarian/       # Phase-1 EPUB extraction (largest single module, 3576 lines)
-│       ├── prep/            # context.xml builder (deepseek multi_turn/parallel ladder, or minimax/glm cache-loop tier)
+│       ├── prep/            # context.xml builder (deepseek multi_turn/parallel ladder; openai route lives in src/OpenAI/prep.py)
 │       └── qc/               # Filesystem-only QC gate (zero API calls)
 └── ts/                      # Standalone Ink/React terminal UI — pure client, no pipeline logic of its own
 ```
@@ -96,19 +96,16 @@ Reads `config.yaml`'s `paths:` (13-18) block; no other top-level key.
 `translator/context_manager.py` only **reads** an existing `context.xml`
 (`load_context_xml`, 12 lines) — it never builds one. The actual builder is
 `src/utility/prep/agent.py::run_prep(volume_id, series_id=None)`. It first reads
-`prep.provider` (`agent.py:458`, config.yaml:37, `deepseek | minimax | glm | openai`) —
+`prep.provider` (config.yaml `prep.provider`, `deepseek | openai`) —
 when the value is `openai` it dispatches to `src/OpenAI/prep.py::run_openai_prep`,
 which reuses the DeepSeek-derived system prompt and per-block JSON-node schemas.
 The native Responses Batch route submits every active block in one durable job,
 records accepted jobs before polling, and falls back to synchronous Responses
 calls when `prep.openai.batch.enabled` is false. Completed nodes are resumed
 from `.context/openai_prep/` and assembled by the same deterministic XML path.
-When the value is `minimax` or `glm` it dispatches straight to
-`_run_cache_loop_prep`
-(`agent.py:368-431,459-460`), a shared cache-loop tier reusing
-`src/Deepseek/prep/prep_cache_client.py`'s OpenAI/Anthropic-style wire path with a
-per-provider prefix file (`.dsh/prep/prefix_glm.md` for GLM, `.dsh/prep/prefix.md`
-otherwise) and reasoning-effort default. For `deepseek` (the fallback default), it
+Any value other than `openai` or `deepseek` raises `PrepError` rather than
+falling through into (and billing) the DeepSeek paths — the MiniMax and GLM
+cache-loop prep tiers are retired. For `deepseek` (the default), it
 dispatches in order:
 
 1. `prep.multi_turn.enabled` → `multiturn_agent.run_multiturn_prep` —
@@ -127,9 +124,8 @@ its stable-prefix contract. Sequel detection
 (`agent.py:~239`), which writes `context.xml` atomically, updates
 `manifest.json.pipeline_state.prep`, and extracts `TRANSLATION_BRIEF.md`.
 
-Reads `config.yaml`'s `prep:` block (34-220) in full — the block grew considerably
-with the `minimax:`/`glm:` cache-loop tiers alongside the original `deepseek`-path
-knobs.
+Reads `config.yaml`'s `prep:` block in full — the `deepseek`-path knobs plus the
+`openai:` route menu.
 
 Series continuity (`src/utility/bible/agent.py::run_write_bible`) is a **separate,
 real, wired module** — merges one volume's populated `context.xml` into
@@ -140,22 +136,22 @@ and this module are real and MCP-wired (`write_bible` tool).
 
 ## Phase 2 — Translator: 5-Provider Isolated-Route Architecture
 
-**Five providers are wired today: DeepSeek, Qwen, OpenAI, Anthropic, GLM.** All five
+**Five providers are wired today: DeepSeek, Qwen, OpenAI, Anthropic, Gemini.** All five
 are real, dispatched packages — confirmed directly against the module contents
 (`src/Anthropic/` carries `agent.py, batch.py, client.py, config.py, context.py,
 conversation.py, errors.py, optimization.py, prompt_loader.py, response.py,
-prompts/`; `src/GLM/` carries the same isolated-route shape minus `batch.py`/
-`response.py`) and against both dispatch sites below. There is no empty-stub
+prompts/`; `src/Gemini/` carries the same isolated-route shape plus `caching.py`)
+and against both dispatch sites below. The GLM route is retired. There is no empty-stub
 provider directory in this codebase as of this revision.
 
 ### Dispatch
 
 Single source of truth: `src/Deepseek/translator/provider.py::get_translator_class()`
-/ `get_volume_translator()` (5 branches each: `qwen`, `openai`, `anthropic`, `glm`,
-`deepseek`, in that literal order, `provider.py:10-29`), and
-`scripts/mtl.py::_resolve_translate_volume()` (`mtl.py:75-83`, same 5 branches). Both
-read `config.yaml`'s `translation.provider` (line 229, enum
-`deepseek | qwen | openai | anthropic | glm`); an unrecognized value raises
+/ `get_volume_translator()` (5 branches each: `qwen`, `openai`, `anthropic`, `gemini`,
+`deepseek`, in that literal order), and
+`scripts/mtl.py::_resolve_translate_volume()` (same 5 branches). Both
+read `config.yaml`'s `translation.provider` (enum
+`deepseek | qwen | openai | anthropic | gemini`); an unrecognized value raises
 `ValueError` naming all five.
 
 ### Isolated-Route Convention
@@ -177,7 +173,7 @@ rationale and a step-by-step guide to adding/debugging a route).
 | Qwen | `src/Qwen/` | `qwen3.8-max` | Native hybrid thinking | `safety_fallback.py` (moderation-refusal → DeepSeek inheritance) |
 | OpenAI | `src/OpenAI/` | `gpt-6-sol` (Luna fallback; Astra selectable; Batch default) | `reasoning.summary` (opt-in, model-generated paraphrase — **not** raw CoT; requires org verification + model-tier support, neither detectable from this codebase) | `response.py` (lossless Responses-payload decoder), model-scoped fallback ledgers |
 | Anthropic | `src/Anthropic/` | `claude-opus-5-5` (`claude-sonnet-5`/`claude-opus-5`/`claude-fable-5-1` also selectable) | Adaptive thinking (always on for Opus 5.5 / Fable 5.1), explicit effort, 128K max output uniform across all four models | `batch.py` (extra module no other route has), `response.py` (Messages-payload decoder) |
-| GLM | `src/GLM/` | `glm-5.3-flash` (`glm-5.3` for the flagship tier) | Native thinking with `reasoning_effort` (`low`/`high`/`max`), implicit prefix caching, cannot be fully disabled | GLM-owned prompt, context, conversation, and moderation handling |
+| Gemini | `src/Gemini/` | `gemini-4-argon` (`gemini-3.8-flash`/`gemini-3.6-flash`/`gemini-3.1-pro-preview` also selectable) | `thinking_level` with thought summaries; Long Context + Long Decode (background, >64K output) gated to Gemini 4 Argon | `batch.py` + `caching.py` (generateContent Batch API with explicit CachedContent), `response.py` |
 
 Shared infrastructure every provider's `agent.py` imports from `src/Deepseek/`
 (despite the package name, these are cross-provider, not DeepSeek-specific):
@@ -187,14 +183,14 @@ the normalized contract every client returns), `common/token_telemetry.py`
 `common/atomic_io.py` (`atomic_write_text`/`atomic_write_json`, Windows-lock-retry
 safe writes), `translator/thinking_output.py` (`split_thinking_from_output`,
 `merge_thinking_log` — shared by all five routes, confirmed via direct import in
-`src/Anthropic/agent.py:39` and `src/GLM/agent.py:17`),
+`src/Anthropic/agent.py:39` and `src/Gemini/agent.py`),
 `translator/thinking_density.py` (`build_density_report` — shared density-map
 renderer for `THINKING/density_map.html`), `translator/dry_run.py`
 (`write_dry_run_prompt` — shared dry-run payload writer for all five routes).
 
-Provider-specific prompt and context assembly remains isolated: `src/GLM/context.py`
-owns its parser implementations rather than re-exporting `src/Qwen/context.py`, so
-future Qwen parser changes cannot silently alter GLM behavior.
+Provider-specific prompt and context assembly remains isolated: each route's
+`context.py` owns its parser implementations rather than re-exporting another
+route's, so one route's parser changes cannot silently alter another's behavior.
 
 Reads `config.yaml`'s `translation:` block (221-855) — see Config Reference.
 
@@ -362,7 +358,7 @@ steps; it no-ops safely on a non-TTY stream or an unsupporting terminal.
 | `project` | 7-10 | target_language/name/version identity |
 | `paths` | 13-18 | input/work/output/prompt/log directory roots |
 | `phase_routing` | ~20-27 (commented out) | Optional override for `mcp/harness.py`'s phase→MCP-tool routing (has built-in defaults) |
-| `prep` | 34-220 | context.xml builder config — `provider` selector (deepseek/minimax/glm/openai) + all four routes (see Prep section) |
+| `prep` | 34-220 | context.xml builder config — `provider` selector (deepseek/openai) + both routes (see Prep section) |
 | `translation` | 221-855 | Phase 2 — provider route + all 5 provider menus (see below) |
 | `builder` | 856-919 | EPUB assembly — fonts/device_profile/images/xtc (see Phase 4 section) |
 | `logging` | 920-928 | level/file/cost_tracking |
@@ -373,13 +369,12 @@ steps; it no-ops safely on a non-TTY stream or an unsupporting terminal.
 
 | Key | Lines | Purpose |
 |---|---|---|
-| `provider` | 229 | Route selector: `deepseek \| qwen \| openai \| anthropic \| glm` |
+| `provider` | 229 | Route selector: `deepseek \| qwen \| openai \| anthropic \| gemini` |
 | `master_prompt` | 239 | DeepSeek-route-**only** prompt path (ignored by the other 4 routes) |
 | `master_prompt_v2` | 244 | V2 literacy-anchor variant, auto-selected for sequel volumes |
 | `thinking_log` | 254-~271 | `enabled`/`output_dir`/density-map — shared across all real routes |
 | `deepseek` | 272-493 | DeepSeek route menu — model/endpoint/generation/thinking/caching/conversation |
 | `qwen` | 494-561 | Qwen route menu — mirrors deepseek's structure |
-| `glm` | 562-624 | GLM route menu — model/endpoint/generation/`reasoning.effort`/master_prompt |
 | `openai` | 625-723 | OpenAI Responses route menu — model/reasoning(effort/mode/context/summary)/generation/caching |
 | `anthropic` | 724-832 | Anthropic Messages route menu — model/endpoint/`anthropic_version`/adaptive-thinking/generation |
 | `safety_fallback` | 833-855 | Any non-DeepSeek provider → DeepSeek moderation-refusal inheritance fallback (`fallback_provider: deepseek` — only wired target) |
@@ -387,9 +382,9 @@ steps; it no-ops safely on a non-TTY stream or an unsupporting terminal.
 ## Testing
 
 Conventions shared by `tests/test_openai_provider.py` (18 tests), `tests/test_qwen_provider.py`
-(14 tests), and `tests/test_glm_provider.py`: every LLM client instantiated with
+(14 tests), and `tests/test_gemini_route.py`: every LLM client instantiated with
 `dry_run=True` (credential-free, no network call), assertions driven by the real
-config accessor (`get_openai_config()`/`get_qwen_config()`/GLM's equivalent) rather
+config accessor (`get_openai_config()`/`get_qwen_config()`/`get_gemini_config()`) rather
 than hardcoded model strings — model names "roll" — and `tmp_path` fixtures for
 anything touching a conversation ledger, `THINKING/` log, or `context.xml` file.
 `tests/test_deepseek_pricing.py` is narrower — it exercises `token_telemetry.py`'s
@@ -431,12 +426,12 @@ do; see `mtls-llm-provider-client` skill for the specific gotcha).
 
 ### Adding a 6th Provider (or any new route)
 
-Five routes exist today (DeepSeek, Qwen, OpenAI, Anthropic, GLM); this recipe is the
+Five routes exist today (DeepSeek, Qwen, OpenAI, Anthropic, Gemini); this recipe is the
 pattern all five followed, generalized for the next one:
 
 1. Scaffold `src/<Provider>/` mirroring an existing package of the same wire family
-   (OpenAI Responses-style, or Anthropic Messages-style, or GLM's plain Chat
-   Completions) exactly: `client.py`, `config.py`, `agent.py`
+   (OpenAI Responses-style, Anthropic Messages-style, or Gemini Interactions)
+   exactly: `client.py`, `config.py`, `agent.py`
    (`<Provider>Translator` class + `translate_volume` entry point), `conversation.py`,
    `errors.py`, `context.py`, `optimization.py`, `prompt_loader.py`, `prompts/`.
 2. Add a `translation.<provider>:` block to `config.yaml` mirroring the closest
@@ -448,7 +443,7 @@ pattern all five followed, generalized for the next one:
 4. Update `config.yaml:229`'s comment and the `ValueError` message in both dispatch
    sites to include the new provider in the enum.
 5. Add `tests/test_<provider>_provider.py` mirroring `test_openai_provider.py`'s or
-   `test_glm_provider.py`'s structure (dry_run payload tests, config-contract enum
+   `test_gemini_route.py`'s structure (dry_run payload tests, config-contract enum
    tests, conversation replay tests using the *real* production call shape from
    `agent.py`) — note that even wired routes here can end up without one (Anthropic
    currently has none; see Known Gaps).

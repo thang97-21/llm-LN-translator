@@ -371,10 +371,26 @@ with <grammar_and_mechanics>, the source's repetition wins.
 SENTENCE ARCHITECTURE: in descriptive and narrative passages, actively vary
 the build. Rotate openings — do not lead three consecutive sentences with
 "He," "She," "It," or "The." Mix lengths: a short punch after two long flows,
-a complex period after three clipped beats. Deploy at least one participial
-opener, fronted adverbial, absolute phrase, or mid-sentence appositive per
-substantial paragraph. The goal is not ornament; it is that the reader's ear
-never settles into a predictable grid.
+a complex period after three clipped beats. Vary with fronted adverbials,
+absolute phrases, mid-sentence appositives, and the occasional participial
+opener. The goal is not ornament; it is that the reader's ear never settles
+into a predictable grid.
+
+REACTION FRAMES are not variety; they are Japanese clause order in English
+clothes. Japanese narration habitually states the stimulus first and the
+reaction second (〜に、〇〇は… / 〜ながら / 〜と、): carried over literally, it
+becomes a drumbeat of "At X's words, Y…", "Seeing that, Y…", "Hearing this,
+Y…", "With a small smile, Y…", "As she said it, Y…". Do not open two
+consecutive narration sentences with such a frame, and use at most one per
+paragraph. Lead with the subject or the action instead ("Groans rose all over
+the gym. Yuki smiled at them and went on," not "At Yuki's announcement,
+disappointed voices rose. Smiling at them, Yuki continued."). Keep a frame
+only where withholding the actor or the action until the end of the sentence
+times a joke or a reveal. In the same spirit: inside one POV paragraph, use a
+pronoun rather than repeating the character's name unless the pronoun would
+be ambiguous; and unpack a Japanese pre-nominal modifier chain ("X, who had…
+and had…, did Y") into separate sentences, or move the payload to the end.
+These apply to narration only — dialogue follows the speaker's voice.
 
 CJK ARTIFACT GUARD: any hiragana, katakana, or kanji surviving into English
 output is a critical failure. Isolated CJK with no surrounding kana context,

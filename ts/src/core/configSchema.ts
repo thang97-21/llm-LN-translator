@@ -23,8 +23,17 @@ export type ConfigFieldSpec = {
 
 const MODEL_CHOICES = ['deepseek-v4-pro', 'deepseek-v4-flash'] as const;
 const MODEL_LABELS = ['DeepSeek-V4-Pro-0813', 'DeepSeek-V4-Flash-0731'] as const;
-const PROVIDER_CHOICES = ['deepseek', 'qwen', 'openai', 'anthropic', 'glm'] as const;
-const PROVIDER_LABELS = ['DeepSeek', 'Qwen', 'OpenAI', 'Anthropic', 'GLM (Z.AI)'] as const;
+const PROVIDER_CHOICES = ['deepseek', 'qwen', 'openai', 'anthropic', 'gemini'] as const;
+const PROVIDER_LABELS = ['DeepSeek', 'Qwen', 'OpenAI', 'Anthropic', 'Google Gemini'] as const;
+// Mirrors SUPPORTED_MODELS / THINKING_LEVELS in src/Gemini/client.py. "minimal"
+// is offered because 3.6 Flash accepts it; the client rejects it at startup on
+// 3.8 Flash and 3.1 Pro rather than letting every request 400.
+const GEMINI_MODEL_CHOICES = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.1-pro-preview'] as const;
+const GEMINI_MODEL_LABELS = ['Gemini 3.8 Flash', 'Gemini 3.6 Flash', 'Gemini 3.1 Pro Preview'] as const;
+const GEMINI_THINKING_LEVEL_CHOICES = ['high', 'medium', 'low', 'minimal'] as const;
+const GEMINI_SUMMARY_CHOICES = ['auto', 'none'] as const;
+const GEMINI_TIER_CHOICES = ['standard', 'flex', 'priority'] as const;
+const GEMINI_CACHE_MODE_CHOICES = ['auto', 'always', 'never'] as const;
 // Frontier-class (*-max) names roll between versions, so both live here —
 // qwen3.7-max was configured but absent from this list, which made the
 // currently-set model unselectable in the menu. Pricing follows the CLASS, not
@@ -52,32 +61,29 @@ const XTC_FORMAT_LABELS = ['XTC — 1-bit mono', 'XTCH — 2-bit grayscale, ~2×
 // is out of scope by design, so it is never offered here.
 // Wire ids, not display names: Anthropic model ids never contain a dot, so
 // the id is 'claude-fable-5-1' while the label reads 'Claude Fable 5.1'.
-const ANTHROPIC_MODEL_CHOICES = ['claude-opus-5-5', 'claude-sonnet-5', 'claude-opus-5', 'claude-fable-5-1'] as const;
-const ANTHROPIC_MODEL_LABELS = ['Claude Opus 5.5', 'Claude Sonnet 5', 'Claude Opus 5', 'Claude Fable 5.1'] as const;
+// Mirrors SUPPORTED_MODELS in src/Anthropic/client.py.
+const ANTHROPIC_MODEL_CHOICES = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5', 'claude-fable-5-1'] as const;
+const ANTHROPIC_MODEL_LABELS = ['Claude Opus 5.5', 'Claude Sonnet 5.5', 'Claude Sonnet 5', 'Claude Opus 5', 'Claude Fable 5.1'] as const;
 const ANTHROPIC_DISPLAY_CHOICES = ['summarized', 'omitted'] as const;
 const ANTHROPIC_EFFORT_CHOICES = ['max', 'xhigh', 'high', 'medium', 'low'] as const;
 const ANTHROPIC_TTL_CHOICES = ['5m', '1h'] as const;
 // Proofreading Mode's advisor model is a separate compatibility table from
 // the executor choices above (ADVISOR_COMPATIBILITY in client.py) — Opus 4.8
 // is valid here as an ADVISOR even though it is never offered as an executor.
-// claude-sonnet-5 as executor is the only one of the three executor choices
-// that accepts every one of these four; switching the executor away from it
-// narrows which of these remain valid (client.py fails fast on a bad pairing).
-// claude-opus-5-5 is absent on purpose: Anthropic's compatibility table lists
-// no row for it, as executor or advisor, so an Opus 5.5 executor runs with
-// Proofreading Mode off.
-const ADVISOR_MODEL_CHOICES = ['claude-opus-4-8', 'claude-sonnet-5', 'claude-opus-5', 'claude-fable-5-1'] as const;
+// Which of these is listed for a given executor is ADVISOR_COMPATIBILITY's
+// call (core/proofreading.ts); an unlisted pick saves with a warning, and
+// client.py logs the same warning and lets the API decide.
+const ADVISOR_MODEL_CHOICES = ['claude-opus-4-8', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-opus-5-5', 'claude-fable-5-1'] as const;
 const ADVISOR_MODEL_LABELS = [
-  'Claude Opus 4.8 — plaintext, validated default',
+  'Claude Opus 4.8 — plaintext, Sonnet 5 executor only',
   'Claude Sonnet 5 — plaintext, same-tier peer',
+  'Claude Sonnet 5.5 — same-tier peer for a Sonnet 5.5 executor',
   'Claude Opus 5 — encrypted result',
+  'Claude Opus 5.5 — live-confirmed on Opus 5.5; listed for Sonnet 5/5.5, Opus 5',
   'Claude Fable 5.1 — encrypted, Anthropic’s own pick for max quality lift',
 ] as const;
-const PREP_PROVIDER_CHOICES = ['minimax', 'deepseek', 'glm', 'openai'] as const;
-const PREP_PROVIDER_LABELS = ['MiniMax — official Anthropic API', 'DeepSeek — recovery paths', 'GLM — Z.AI Chat Completions', 'OpenAI — Responses / Batch'] as const;
-const MINIMAX_MODEL_CHOICES = ['MiniMax-M3', 'MiniMax-M3-highspeed', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed'] as const;
-const MINIMAX_MODEL_LABELS = ['MiniMax M3', 'MiniMax M3 High Speed', 'MiniMax M2.7 — explicit cache capable', 'MiniMax M2.7 High Speed — explicit cache capable'] as const;
-const MINIMAX_CACHE_MODE_CHOICES = ['passive', 'explicit'] as const;
+const PREP_PROVIDER_CHOICES = ['deepseek', 'openai'] as const;
+const PREP_PROVIDER_LABELS = ['DeepSeek — cached multi-turn (unified / parallel recovery)', 'OpenAI — Responses / Batch'] as const;
 const OPENAI_MODEL_CHOICES = ['gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra'] as const;
 
 export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
@@ -96,29 +102,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
 
 // ─── Prep ────────────────────────────────────────────────────────────────────────
   { path: 'prep.provider', menu: 'Prep', section: 'Provider', label: 'Provider', kind: 'enum', choices: PREP_PROVIDER_CHOICES, choiceLabels: PREP_PROVIDER_LABELS,
-    description: 'MiniMax uses the official Anthropic-compatible Messages endpoint and cache loop. DeepSeek keeps the legacy unified, multi-turn, and parallel recovery routes.' },
-  { path: 'prep.minimax.model', menu: 'Prep', section: 'MiniMax — Model & Cache', label: 'Model', kind: 'enum', choices: MINIMAX_MODEL_CHOICES, choiceLabels: MINIMAX_MODEL_LABELS,
-    description: 'MiniMax-M3 keeps the existing passive cached-prefix economy; M2.7 is the explicit-cache fallback model family.' },
-  { path: 'prep.minimax.endpoint', menu: 'Prep', section: 'MiniMax — Model & Cache', label: 'Endpoint', kind: 'text',
-    description: 'Official international Anthropic-compatible endpoint. Keep https://api.minimax.io/anthropic unless operating in MiniMax China.' },
-  { path: 'prep.minimax.max_output_tokens', menu: 'Prep', section: 'MiniMax — Model & Cache', label: 'Maximum Output Tokens', kind: 'integer', min: 1,
-    description: 'Per-block output ceiling for the cache loop.' },
-  { path: 'prep.minimax.context_window', menu: 'Prep', section: 'MiniMax — Model & Cache', label: 'Context Window', kind: 'integer', min: 1,
-    description: 'Input ceiling used by the cache-loop guard before a block call is sent.' },
-  { path: 'prep.minimax.cache.mode', menu: 'Prep', section: 'MiniMax — Model & Cache', label: 'Cache Mode', kind: 'enum', choices: MINIMAX_CACHE_MODE_CHOICES,
-    description: 'Passive keeps M3 automatic prefix caching. Explicit adds Anthropic cache_control to the stable system prefix and requires an M2.x model.' },
-  { path: 'prep.minimax.http_timeout_seconds', menu: 'Prep', section: 'MiniMax — Model & Cache', label: 'Request Timeout', kind: 'integer', min: 1,
-    description: 'Per-block Anthropic SDK timeout in seconds.' },
-  { path: 'prep.minimax.fallback_to_deepseek', menu: 'Prep', section: 'MiniMax — Model & Cache', label: 'DeepSeek Recovery', kind: 'boolean',
-    description: 'Off by default: a failed MiniMax block fails loudly instead of charging a second provider without an explicit operator choice.' },
-  { path: 'prep.glm.model', menu: 'Prep', section: 'GLM — Model & Cache', label: 'Model', kind: 'enum', choices: ['glm-5.3-flash', 'glm-5.3'], choiceLabels: ['GLM-5.3-Flash — economy', 'GLM-5.3 — flagship'], description: 'GLM model used by the prep cache loop.' },
-  { path: 'prep.glm.endpoint', menu: 'Prep', section: 'GLM — Model & Cache', label: 'Endpoint', kind: 'text', description: 'Z.AI OpenAI-compatible Chat Completions base URL.' },
-  { path: 'prep.glm.api_key_env', menu: 'Prep', section: 'GLM — Model & Cache', label: 'API Key Variable', kind: 'text', description: 'Environment variable holding the Z.AI API key.' },
-  { path: 'prep.glm.max_output_tokens', menu: 'Prep', section: 'GLM — Model & Cache', label: 'Maximum Output Tokens', kind: 'integer', min: 1, description: 'Per-block GLM output ceiling.' },
-  { path: 'prep.glm.context_window', menu: 'Prep', section: 'GLM — Model & Cache', label: 'Context Window', kind: 'integer', min: 1, description: 'Input ceiling used by the GLM cache-loop guard.' },
-  { path: 'prep.glm.reasoning_effort', menu: 'Prep', section: 'GLM — Model & Cache', label: 'Reasoning Effort', kind: 'enum', choices: ['low', 'high', 'max'], description: 'GLM reasoning depth for structured prep blocks.' },
-  { path: 'prep.glm.http_timeout_seconds', menu: 'Prep', section: 'GLM — Model & Cache', label: 'Request Timeout', kind: 'integer', min: 1, description: 'Per-block Z.AI request timeout in seconds.' },
-  { path: 'prep.glm.fallback_to_deepseek', menu: 'Prep', section: 'GLM — Model & Cache', label: 'DeepSeek Recovery', kind: 'boolean', description: 'Off by default: failed GLM prep does not silently spend a second provider.' },
+    description: 'DeepSeek runs the cached multi-turn context build, with the unified and parallel paths as recovery routes. OpenAI runs the Responses / Batch route. Any other value is refused at run time.' },
   { path: 'prep.openai.model', menu: 'Prep', section: 'OpenAI — Responses & Batch', label: 'Model', kind: 'enum', choices: OPENAI_MODEL_CHOICES, description: 'OpenAI Responses model used for every prep block.' },
   { path: 'prep.openai.endpoint', menu: 'Prep', section: 'OpenAI — Responses & Batch', label: 'Endpoint', kind: 'text', description: 'OpenAI Responses API base URL.' },
   { path: 'prep.openai.api_key_env', menu: 'Prep', section: 'OpenAI — Responses & Batch', label: 'API Key Variable', kind: 'text', description: 'Environment variable holding the OpenAI API key.' },
@@ -364,7 +348,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     description: 'Inject only active-character voice fingerprints into the current translation turn.' },
 
   { path: 'translation.anthropic.model', menu: 'Translation', section: 'Anthropic — Model & Connection', label: 'Model', kind: 'enum', choices: ANTHROPIC_MODEL_CHOICES, choiceLabels: ANTHROPIC_MODEL_LABELS,
-    description: 'Claude-5 family model. Scoped to claude-opus-5-5 (default)/sonnet-5/opus-5/fable-5-1 — all four share one adaptive-thinking, 1M-context, 128K-output capability profile. Opus 5.5 has no documented advisor, so Proofreading Mode must be off with it.' },
+    description: 'Claude-5 family model. Scoped to claude-opus-5-5 (default)/sonnet-5-5/sonnet-5/opus-5/fable-5-1 — all five share one adaptive-thinking, 1M-context, 128K-output capability profile. Sonnet 5.5 turns thinking off via between_tools rather than "disabled", and always returns advisor advice encrypted.' },
   { path: 'translation.anthropic.endpoint', menu: 'Translation', section: 'Anthropic — Model & Connection', label: 'Endpoint', kind: 'text',
     description: 'Anthropic Messages API base URL.' },
   { path: 'translation.anthropic.api_key_env', menu: 'Translation', section: 'Anthropic — Model & Connection', label: 'API Key Variable', kind: 'text',
@@ -407,9 +391,9 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     description: 'Anthropic Batch API completion-window setting.' },
 
   { path: 'translation.anthropic.advisor.enabled', menu: 'Translation', section: 'Anthropic — Proofreading Mode', label: 'Status', kind: 'boolean',
-    description: 'On-the-fly cultural validation and proofreading: a second, higher-intelligence model the executor consults mid-generation on its own judgment of need — real-world reference checks (does a named subculture reference or public figure actually check out) and craft calls (name-form drift, locked-anchor collisions, em-dash/register discipline) in one consult. Off by default since the executor default moved to claude-opus-5-5, which has no documented advisor; eleven manual dry runs validated it with a claude-sonnet-5 executor. Gated: refused on an Opus 5.5 executor, on any advisor outside Anthropic\'s official pairing table, and below Effort "high" — also toggled from the Dashboard with p.' },
+    description: 'On-the-fly cultural validation and proofreading: a second, higher-intelligence model the executor consults mid-generation on its own judgment of need — real-world reference checks (does a named subculture reference or public figure actually check out) and craft calls (name-form drift, locked-anchor collisions, em-dash/register discipline) in one consult. Eleven manual dry runs validated it with a claude-sonnet-5 executor; Opus 5.5 advising Opus 5.5 was live-confirmed 2026-09-24. Refused below Effort "high" (the backend fails fast there); a pairing outside the compatibility table saves with a warning instead — also toggled from the Dashboard with p.' },
   { path: 'translation.anthropic.advisor.model', menu: 'Translation', section: 'Anthropic — Proofreading Mode', label: 'Advisor Model', kind: 'enum', choices: ADVISOR_MODEL_CHOICES, choiceLabels: ADVISOR_MODEL_LABELS,
-    description: 'Must be on the executor/advisor compatibility table for the Model chosen above (client.py fails fast at startup if not) — Opus 4.8 requires a claude-sonnet-5 executor, and a claude-opus-5-5 executor has no documented advisor at all.' },
+    description: 'Should be on the executor/advisor compatibility table for the Model chosen above — listed pairings cycle first. An unlisted pairing is saved and run with a warning (client.py logs it too); the API returns a 400 on the first request if Anthropic really rejects it. Opus 4.8 is listed only for a claude-sonnet-5 executor.' },
   { path: 'translation.anthropic.advisor.max_tokens', menu: 'Translation', section: 'Anthropic — Proofreading Mode', label: 'Advisor Output Ceiling', kind: 'integer', min: 1,
     description: 'Output ceiling for each advisor consult, not the executor turn itself. 24,000 is the validated default.' },
   { path: 'translation.anthropic.advisor.max_uses', menu: 'Translation', section: 'Anthropic — Proofreading Mode', label: 'Maximum Consults Per Request', kind: 'integer', min: 1,
@@ -464,29 +448,50 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     description: "Tighter retry cap for HTTP 529 overloaded_error responses — Anthropic's distinct transient-capacity signal." },
   { path: 'translation.anthropic.optimizations.eps_guidance', menu: 'Translation', section: 'Anthropic — Optimizations', label: 'EPS Guidance', kind: 'boolean',
     description: 'Inject the current chapter’s emotional-proximity guidance.' },
+  { path: 'translation.gemini.model', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'Model', kind: 'enum', choices: GEMINI_MODEL_CHOICES, choiceLabels: GEMINI_MODEL_LABELS,
+    description: 'Gemini 3 thinking model: 1M context, 64K output including thinking. Sync path uses the Interactions API; batch uses generateContent.' },
+  { path: 'translation.gemini.api_key_env', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'API Key Variable', kind: 'text',
+    description: 'Environment variable holding the Gemini API key (GOOGLE_API_KEY is the fallback).' },
+  { path: 'translation.gemini.http_timeout_seconds', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'Request Timeout', kind: 'integer', min: 1,
+    description: 'Per-request HTTP timeout in seconds.' },
+  { path: 'translation.gemini.master_prompt', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'Primary Translation Prompt', kind: 'text',
+    description: 'XML system-instruction template following Google’s Gemini 3 prompt design guide.' },
+  { path: 'translation.gemini.service_tier', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'Service Tier', kind: 'enum', choices: GEMINI_TIER_CHOICES,
+    description: 'standard; flex bills at the Batch rate with relaxed latency; priority bills ~1.8× Standard.' },
+  { path: 'translation.gemini.generation.max_output_tokens', menu: 'Translation', section: 'Gemini — Generation', label: 'Maximum Output Tokens', kind: 'integer', min: 1024, max: 65536,
+    description: 'Hard cutoff covering thinking AND output; clamped to 65,536.' },
+  { path: 'translation.gemini.thinking.level', menu: 'Translation', section: 'Gemini — Thinking', label: 'Thinking Level', kind: 'enum', choices: GEMINI_THINKING_LEVEL_CHOICES,
+    description: 'thinking_level. minimal is a 400 on 3.8 Flash and absent on 3.1 Pro — rejected at startup there.' },
+  { path: 'translation.gemini.thinking.summaries', menu: 'Translation', section: 'Gemini — Thinking', label: 'Thought Summaries', kind: 'enum', choices: GEMINI_SUMMARY_CHOICES,
+    description: 'auto returns thought summaries for THINKING/*.md; none suppresses them (billing is unchanged).' },
+  { path: 'translation.gemini.streaming.enabled', menu: 'Translation', section: 'Gemini — Streaming', label: 'Status', kind: 'boolean',
+    description: 'Stream for connection liveness, then read the stored interaction back losslessly.' },
+  { path: 'translation.gemini.conversation.enabled', menu: 'Translation', section: 'Gemini — Conversation', label: 'Status', kind: 'boolean',
+    description: 'Chain chapters server-side with previous_interaction_id, backed by a local ledger for rebases.' },
+  { path: 'translation.gemini.conversation.recent_verbatim_chapters', menu: 'Translation', section: 'Gemini — Conversation', label: 'Recent Verbatim Chapters', kind: 'integer', min: 1,
+    description: 'Chapters kept verbatim when the ledger compacts (and replayed on a rebase or in batch).' },
+  { path: 'translation.gemini.conversation.compact_ratio', menu: 'Translation', section: 'Gemini — Conversation', label: 'Compaction Threshold', kind: 'float', min: 0, max: 1,
+    description: 'Context-window fraction at which older chapters fold into a summary and the chain rebases.' },
+  { path: 'translation.gemini.caching.enabled', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Status', kind: 'boolean',
+    description: 'Put each batch wave’s shared prefix in one CachedContent when it pays. Sync uses implicit caching.' },
+  { path: 'translation.gemini.caching.mode', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Cache Mode', kind: 'enum', choices: GEMINI_CACHE_MODE_CHOICES,
+    description: 'auto creates a cache only when estimated saving beats hourly storage cost by the break-even margin.' },
+  { path: 'translation.gemini.caching.ttl_seconds', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Cache TTL (seconds)', kind: 'integer', min: 300,
+    description: 'Initial TTL; extended while the job runs and deleted when the wave lands.' },
+  { path: 'translation.gemini.batch.enabled', menu: 'Translation', section: 'Gemini — Batch', label: 'Status', kind: 'boolean',
+    description: 'Translate through the generateContent Batch API in waves at 50% of Standard.' },
+  { path: 'translation.gemini.batch.wave_size', menu: 'Translation', section: 'Gemini — Batch', label: 'Wave Size (chapters)', kind: 'integer', min: 1,
+    description: '1 gives full sequential continuity at batch prices; larger trades continuity for throughput.' },
+  { path: 'translation.gemini.batch.completion_window', menu: 'Translation', section: 'Gemini — Batch', label: 'Completion Window', kind: 'text',
+    description: 'Poll ceiling. Google expires jobs at 48h (JOB_STATE_EXPIRED).' },
+  { path: 'translation.gemini.continuation.retry_lower_thinking_on_empty', menu: 'Translation', section: 'Gemini — Continuation', label: 'Retry Lower Thinking On Empty', kind: 'boolean',
+    description: 'If thinking consumes the whole output budget, retry once at the next lower thinking level.' },
+  { path: 'translation.gemini.continuation.max_continuations', menu: 'Translation', section: 'Gemini — Continuation', label: 'Maximum Continuations', kind: 'integer', min: 0,
+    description: 'Follow-up interactions chained onto an incomplete chapter.' },
+  { path: 'translation.gemini.telemetry.enabled', menu: 'Translation', section: 'Gemini — Telemetry', label: 'Status', kind: 'boolean',
+    description: 'Per-call token/cost rows (thinking billed as output; cache storage logged separately).' },
   { path: 'translation.anthropic.optimizations.voice_block', menu: 'Translation', section: 'Anthropic — Optimizations', label: 'Voice Block', kind: 'boolean',
     description: 'Inject only active-character voice fingerprints into the current translation turn.' },
-
-  { path: 'translation.glm.model', menu: 'Translation', section: 'GLM — Model & Connection', label: 'Model', kind: 'enum', choices: ['glm-5.3-flash', 'glm-5.3'], choiceLabels: ['GLM-5.3-Flash — economy', 'GLM-5.3 — flagship'], description: 'Z.AI GLM-5.3 model tier.' },
-  { path: 'translation.glm.endpoint', menu: 'Translation', section: 'GLM — Model & Connection', label: 'Endpoint', kind: 'text', description: 'Z.AI OpenAI-compatible Chat Completions base URL.' },
-  { path: 'translation.glm.api_key_env', menu: 'Translation', section: 'GLM — Model & Connection', label: 'API Key Variable', kind: 'text', description: 'Environment variable holding the Z.AI API key.' },
-  { path: 'translation.glm.master_prompt', menu: 'Translation', section: 'GLM — Model & Connection', label: 'Primary Translation Prompt', kind: 'text', description: 'GLM translation prompt; context stays in the cacheable system message.' },
-  { path: 'translation.glm.generation.max_output_tokens', menu: 'Translation', section: 'GLM — Generation', label: 'Maximum Output Tokens', kind: 'integer', min: 1, description: 'GLM output ceiling, including the model’s reasoning and visible response.' },
-  { path: 'translation.glm.generation.temperature', menu: 'Translation', section: 'GLM — Generation', label: 'Temperature', kind: 'float', min: 0, max: 1, description: 'Sampling temperature; GLM documentation recommends 1.0.' },
-  { path: 'translation.glm.generation.top_p', menu: 'Translation', section: 'GLM — Generation', label: 'Top P', kind: 'float', min: 0.01, max: 1, description: 'Nucleus sampling parameter.' },
-  { path: 'translation.glm.reasoning.effort', menu: 'Translation', section: 'GLM — Reasoning', label: 'Default Effort', kind: 'enum', choices: ['low', 'high', 'max'], description: 'Default GLM reasoning effort; chapter EPS bands override it.' },
-  { path: 'translation.glm.thinking.clear_thinking', menu: 'Translation', section: 'GLM — Reasoning', label: 'Clear Historical Thinking', kind: 'boolean', description: 'Keep true until the local ledger replays full, ordered reasoning_content blocks.' },
-  { path: 'translation.glm.caching.enabled', menu: 'Translation', section: 'GLM — Caching', label: 'Status', kind: 'boolean', description: 'Track Z.AI implicit prefix-cache telemetry; the API uses no explicit markers.' },
-  { path: 'translation.glm.streaming.enabled', menu: 'Translation', section: 'GLM — Streaming', label: 'Status', kind: 'boolean', description: 'Stream Chat Completions deltas, including reasoning_content.' },
-  { path: 'translation.glm.conversation.enabled', menu: 'Translation', section: 'GLM — Conversation', label: 'Status', kind: 'boolean', description: 'Persist a local role:user/assistant replay ledger across chapters.' },
-  { path: 'translation.glm.conversation.persistence_file', menu: 'Translation', section: 'GLM — Conversation', label: 'Conversation Ledger Path', kind: 'text', description: 'Path under the volume work directory for the GLM message ledger.' },
-  { path: 'translation.glm.conversation.recent_verbatim_chapters', menu: 'Translation', section: 'GLM — Conversation', label: 'Recent Verbatim Chapters', kind: 'integer', min: 0, description: 'Recent chapter turns replayed before local compaction.' },
-  { path: 'translation.glm.conversation.context_window', menu: 'Translation', section: 'GLM — Conversation', label: 'Context Window', kind: 'integer', min: 1, description: 'GLM context window used for local replay-pressure calculations.' },
-  { path: 'translation.glm.continuation.enabled', menu: 'Translation', section: 'GLM — Continuation', label: 'Status', kind: 'boolean', description: 'Continue a chapter when GLM returns finish_reason=length.' },
-  { path: 'translation.glm.continuation.max_continuations', menu: 'Translation', section: 'GLM — Continuation', label: 'Maximum Continuations', kind: 'integer', min: 0, description: 'Maximum continuation turns after an output limit.' },
-  { path: 'translation.glm.retry.max_retries', menu: 'Translation', section: 'GLM — Retry', label: 'Maximum Retries', kind: 'integer', min: 0, description: 'Maximum retries for transient Z.AI transport failures.' },
-  { path: 'translation.glm.optimizations.eps_guidance', menu: 'Translation', section: 'GLM — Optimizations', label: 'EPS Guidance', kind: 'boolean', description: 'Inject the EPS band and map it to GLM effort and strategy.' },
-  { path: 'translation.glm.optimizations.voice_block', menu: 'Translation', section: 'GLM — Optimizations', label: 'Voice Block', kind: 'boolean', description: 'Inject active-character voice fingerprints into the user turn.' },
 
 // ─── Builder ─────────────────────────────────────────────────────────────────────
   { path: 'builder.device_profile', menu: 'Builder', section: 'Device Profile', label: 'Target Device', kind: 'enum',
@@ -623,7 +628,7 @@ export function filterFieldsForProvider<T extends { path: string }>(fields: read
     if (field.path.startsWith('translation.qwen.')) return selected === 'qwen';
     if (field.path.startsWith('translation.openai.')) return selected === 'openai';
     if (field.path.startsWith('translation.anthropic.')) return selected === 'anthropic';
-    if (field.path.startsWith('translation.glm.')) return selected === 'glm';
+    if (field.path.startsWith('translation.gemini.')) return selected === 'gemini';
     return true;
   });
 }

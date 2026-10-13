@@ -11,7 +11,7 @@ LLM Translator/ root (or invoke via mtl.bat, which cd's there for you) so the
     translate <vol_id> [--no-thinking-log] [--dry-run]
                              Phase 2: JP -> EN via the configured provider
                              (translation.provider in config.yaml: deepseek |
-                             qwen | openai | anthropic | glm). Saves the provider's
+                             qwen | openai | anthropic | gemini). Saves the provider's
                              per-chapter reasoning to work/<vol_id>/THINKING/ by
                              default; --no-thinking-log skips that. --dry-run
                              (developer flag) assembles each chapter's full API
@@ -78,13 +78,13 @@ def _resolve_translate_volume():
         from src.OpenAI.agent import translate_volume as _tv
     elif provider == "anthropic":
         from src.Anthropic.agent import translate_volume as _tv
-    elif provider == "glm":
-        from src.GLM.agent import translate_volume as _tv
+    elif provider == "gemini":
+        from src.Gemini.agent import translate_volume as _tv
     elif provider == "deepseek":
         from src.Deepseek.translator.agent import translate_volume as _tv
     else:
         raise ValueError(
-            f"Unsupported translation provider: {provider!r}; expected deepseek, qwen, openai, anthropic, or glm"
+            f"Unsupported translation provider: {provider!r}; expected deepseek, qwen, openai, anthropic, or gemini"
         )
     return _tv
 

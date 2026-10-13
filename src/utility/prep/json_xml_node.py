@@ -41,8 +41,7 @@ _FENCE_RE = re.compile(r"^```(?:json|xml)?\s*|\s*```$", re.MULTILINE)
 
 # Inline reasoning (native OpenAI shape — a relay may not split it out even when
 # the provider normally would). Stripped before parsing so braces inside the
-# reasoning can't corrupt the object slice, matching what
-# prep_cache_client.parse_fragment already does on the cached prep path.
+# reasoning can't corrupt the object slice.
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 _TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
