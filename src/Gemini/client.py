@@ -63,10 +63,11 @@ logger = logging.getLogger(__name__)
 SUPPORTED_MODELS = ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview")
 
 # Thinking levels each model accepts. "minimal" is a hard error on 3.8 Flash
-# and absent from 3.1 Pro (docs: thinking#thinking-levels). Argon: only
-# medium (its default) and high are documented; nothing lower is assumed.
+# and absent from 3.1 Pro (docs: thinking#thinking-levels). Argon: low,
+# medium (its default) and high per the thinking table, checked 2026-10-14;
+# minimal is not listed, so it stays out.
 THINKING_LEVELS: Dict[str, tuple] = {
-    "gemini-4-argon": ("medium", "high"),
+    "gemini-4-argon": ("low", "medium", "high"),
     "gemini-3.8-flash": ("low", "medium", "high"),
     "gemini-3.6-flash": ("minimal", "low", "medium", "high"),
     "gemini-3.1-pro-preview": ("low", "medium", "high"),

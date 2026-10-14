@@ -27,9 +27,11 @@ const PROVIDER_CHOICES = ['deepseek', 'qwen', 'openai', 'anthropic', 'gemini'] a
 const PROVIDER_LABELS = ['DeepSeek', 'Qwen', 'OpenAI', 'Anthropic', 'Google Gemini'] as const;
 // Mirrors SUPPORTED_MODELS / THINKING_LEVELS in src/Gemini/client.py. "minimal"
 // is offered because 3.6 Flash accepts it; the client rejects it at startup on
-// 3.8 Flash and 3.1 Pro rather than letting every request 400.
-const GEMINI_MODEL_CHOICES = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.1-pro-preview'] as const;
-const GEMINI_MODEL_LABELS = ['Gemini 3.8 Flash', 'Gemini 3.6 Flash', 'Gemini 3.1 Pro Preview'] as const;
+// 3.8 Flash, 3.1 Pro and 4 Argon rather than letting every request 400.
+// Argon leads because config.yaml selects it — an absent default is an
+// unselectable default (the same trap the Qwen note below describes).
+const GEMINI_MODEL_CHOICES = ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.1-pro-preview'] as const;
+const GEMINI_MODEL_LABELS = ['Gemini 4 Argon — 1M shared window, long decode', 'Gemini 3.8 Flash', 'Gemini 3.6 Flash', 'Gemini 3.1 Pro Preview'] as const;
 const GEMINI_THINKING_LEVEL_CHOICES = ['high', 'medium', 'low', 'minimal'] as const;
 const GEMINI_SUMMARY_CHOICES = ['auto', 'none'] as const;
 const GEMINI_TIER_CHOICES = ['standard', 'flex', 'priority'] as const;
@@ -449,7 +451,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
   { path: 'translation.anthropic.optimizations.eps_guidance', menu: 'Translation', section: 'Anthropic — Optimizations', label: 'EPS Guidance', kind: 'boolean',
     description: 'Inject the current chapter’s emotional-proximity guidance.' },
   { path: 'translation.gemini.model', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'Model', kind: 'enum', choices: GEMINI_MODEL_CHOICES, choiceLabels: GEMINI_MODEL_LABELS,
-    description: 'Gemini 3 thinking model: 1M context, 64K output including thinking. Sync path uses the Interactions API; batch uses generateContent.' },
+    description: 'Gemini 4 Argon (stable): 1,048,576-token window SHARED by input, thinking and output; 65,536 synchronous output, up to 1,048,576 with Long Decode; text/image/video/audio/PDF in, text out; implicit caching only; not on the Free tier. Gemini 3.x: 1M context, 64K output including thinking. Sync path uses the Interactions API; batch uses generateContent.' },
   { path: 'translation.gemini.api_key_env', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'API Key Variable', kind: 'text',
     description: 'Environment variable holding the Gemini API key (GOOGLE_API_KEY is the fallback).' },
   { path: 'translation.gemini.http_timeout_seconds', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'Request Timeout', kind: 'integer', min: 1,
@@ -457,11 +459,11 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
   { path: 'translation.gemini.master_prompt', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'Primary Translation Prompt', kind: 'text',
     description: 'XML system-instruction template following Google’s Gemini 3 prompt design guide.' },
   { path: 'translation.gemini.service_tier', menu: 'Translation', section: 'Gemini — Model & Connection', label: 'Service Tier', kind: 'enum', choices: GEMINI_TIER_CHOICES,
-    description: 'standard; flex bills at the Batch rate with relaxed latency; priority bills ~1.8× Standard.' },
+    description: 'standard; flex bills at the Batch rate with relaxed latency; priority bills ~1.8× Standard (exactly 1.8× on every Gemini 4 Argon column).' },
   { path: 'translation.gemini.generation.max_output_tokens', menu: 'Translation', section: 'Gemini — Generation', label: 'Maximum Output Tokens', kind: 'integer', min: 1024, max: 65536,
-    description: 'Hard cutoff covering thinking AND output; clamped to 65,536.' },
+    description: 'Hard cutoff covering thinking AND output; clamped to 65,536 for every foreground request. Gemini 4 Argon goes past it only through Long Decode below.' },
   { path: 'translation.gemini.thinking.level', menu: 'Translation', section: 'Gemini — Thinking', label: 'Thinking Level', kind: 'enum', choices: GEMINI_THINKING_LEVEL_CHOICES,
-    description: 'thinking_level. minimal is a 400 on 3.8 Flash and absent on 3.1 Pro — rejected at startup there.' },
+    description: 'thinking_level. minimal is a 400 on 3.8 Flash and absent on 3.1 Pro and 4 Argon — rejected at startup there. 4 Argon accepts low | medium (its API default) | high.' },
   { path: 'translation.gemini.thinking.summaries', menu: 'Translation', section: 'Gemini — Thinking', label: 'Thought Summaries', kind: 'enum', choices: GEMINI_SUMMARY_CHOICES,
     description: 'auto returns thought summaries for THINKING/*.md; none suppresses them (billing is unchanged).' },
   { path: 'translation.gemini.streaming.enabled', menu: 'Translation', section: 'Gemini — Streaming', label: 'Status', kind: 'boolean',
@@ -472,8 +474,24 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     description: 'Chapters kept verbatim when the ledger compacts (and replayed on a rebase or in batch).' },
   { path: 'translation.gemini.conversation.compact_ratio', menu: 'Translation', section: 'Gemini — Conversation', label: 'Compaction Threshold', kind: 'float', min: 0, max: 1,
     description: 'Context-window fraction at which older chapters fold into a summary and the chain rebases.' },
+  // Argon-only sections. Visibility is gated per provider, not per model, so
+  // each description says outright that it is inert elsewhere.
+  { path: 'translation.gemini.long_context.enabled', menu: 'Translation', section: 'Gemini — Long Context (4 Argon only)', label: 'Status', kind: 'boolean',
+    description: 'Budget the ledger against one window SHARED by input, thinking and output (window minus the output reservation). Inert on every model except gemini-4-argon.' },
+  { path: 'translation.gemini.long_context.context_window', menu: 'Translation', section: 'Gemini — Long Context (4 Argon only)', label: 'Context Window', kind: 'integer', min: 1, max: 1048576,
+    description: 'Shared window in tokens; Gemini 4 Argon’s documented limit is 1,048,576. Overrides conversation context window on Argon.' },
+  { path: 'translation.gemini.long_decode.enabled', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Status', kind: 'boolean',
+    description: 'Send background interactions whose output may exceed 65,536 tokens (a foreground request above 64K is a 400). Inert on every model except gemini-4-argon.' },
+  { path: 'translation.gemini.long_decode.max_output_tokens', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Maximum Output Tokens', kind: 'integer', min: 65537, max: 1048576,
+    description: 'Must exceed 65,536 or Long Decode stays off; clamped per request to the window minus input. Every token bills at the output rate and the model ignores length targets — keep it well short of the 1,048,576 ceiling.' },
+  { path: 'translation.gemini.long_decode.poll_seconds', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Poll Interval (seconds)', kind: 'integer', min: 1,
+    description: 'Interval between interactions.get polls of a background decode.' },
+  { path: 'translation.gemini.long_decode.max_wait_hours', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Maximum Wait (hours)', kind: 'float', min: 0,
+    description: 'Give up on a background decode after this long (config.yaml notes background interactions run up to 24h).' },
+  { path: 'translation.gemini.long_decode.max_consecutive_poll_failures', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Maximum Poll Failures', kind: 'integer', min: 1,
+    description: 'Consecutive failed polls tolerated before the decode is abandoned.' },
   { path: 'translation.gemini.caching.enabled', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Status', kind: 'boolean',
-    description: 'Put each batch wave’s shared prefix in one CachedContent when it pays. Sync uses implicit caching.' },
+    description: 'Put each batch wave’s shared prefix in one CachedContent when it pays. Sync uses implicit caching. Inert on gemini-4-argon, which supports implicit caching only.' },
   { path: 'translation.gemini.caching.mode', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Cache Mode', kind: 'enum', choices: GEMINI_CACHE_MODE_CHOICES,
     description: 'auto creates a cache only when estimated saving beats hourly storage cost by the break-even margin.' },
   { path: 'translation.gemini.caching.ttl_seconds', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Cache TTL (seconds)', kind: 'integer', min: 300,

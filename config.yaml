@@ -1157,9 +1157,9 @@ translation:
       # looping. The client never sends them.
 
     thinking:
-      # low | medium | high on 3.8 Flash and 3.1 Pro ("minimal" is a 400 on
-      # 3.8 Flash); 3.6 Flash also accepts minimal. gemini-4-argon: medium |
-      # high only (medium is its API default). Validated at startup.
+      # low | medium | high on 3.8 Flash, 3.1 Pro and gemini-4-argon
+      # ("minimal" is a 400 on 3.8 Flash and unlisted for Argon); 3.6 Flash
+      # also accepts minimal. Argon's API default is medium. Validated at startup.
       # 3.8 Flash defaults to medium on the API; high is the literary default
       # here, pending a sweep on this route's own chapters.
       level: high

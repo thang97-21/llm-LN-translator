@@ -16,6 +16,8 @@ type Promotion = Readonly<{
   explicitCacheRead?: number;
 }>;
 
+type ServiceTier = 'flex' | 'priority';
+
 type ModelPricing = Readonly<{
   providerLabel: string;
   displayName: string;
@@ -24,6 +26,10 @@ type ModelPricing = Readonly<{
   standardRates: Rates;
   explicitCacheRead?: number;
   promotion?: Promotion;
+  // Multipliers on every column for a non-standard service tier. Declared only
+  // where the provider's table was checked row by row — an absent factor means
+  // "unverified", so the estimate stays at Standard rather than guessing.
+  serviceTierFactors?: Readonly<Record<ServiceTier, number>>;
   note?: string;
 }>;
 
@@ -161,6 +167,20 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     },
     note: 'Output includes thinking tokens. Explicit-cache storage: $0.50/MTok/hour (intro), $1.00 from 2027.',
   },
+  // Mirrors token_telemetry.py's gemini-4-argon / _GEMINI_ARGON_INTRO_RATES.
+  // Verified 2026-10-14 against the pricing page: every Batch/Flex column is
+  // exactly half and every Priority column exactly 1.8×, intro and standard alike.
+  'gemini-4-argon': {
+    providerLabel: 'Google Gemini', displayName: 'Gemini 4 Argon', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-4-argon', sourceLabel: 'Gemini API pricing',
+    standardRates: { input: 4, cacheRead: 0.2, cacheWrite: null, output: 20 },
+    promotion: {
+      label: 'Introductory pricing', endsAt: '2026-12-01T00:00:00Z',
+      description: 'Introductory rates through 30 November 2026; standard pricing takes effect 1 December 2026.',
+      rates: { input: 2, cacheRead: 0.1, cacheWrite: null, output: 10 },
+    },
+    serviceTierFactors: { flex: 0.5, priority: 1.8 },
+    note: 'Output includes thinking tokens. Implicit caching only — no explicit cache, no storage charge. No >200K tier: the whole 1,048,576-token window bills flat. Not on the Free tier. Search/Maps grounding: 5,000 free requests/month (shared across Gemini 3+), then $14 per 1,000.',
+  },
   'gemini-3.1-pro-preview': {
     providerLabel: 'Google Gemini', displayName: 'Gemini 3.1 Pro Preview', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-pro-preview', sourceLabel: 'Gemini API pricing',
     standardRates: { input: 2, cacheRead: 0.2, cacheWrite: null, output: 12 },
@@ -207,17 +227,30 @@ export function translationPricingStatus(fields: readonly ConfigFieldState[], cl
   // Gemini 3.1 Pro's Batch table lists context caching "Same as Standard" —
   // the one documented exception to the half-rate rule (token_telemetry.py agrees).
   const batchCacheFactor = model.startsWith('gemini-3.1-pro') ? 1 : 0.5;
+  // Batch is its own rate card, so it wins outright; a service tier never
+  // stacks on top of it.
+  const tierSetting = provider === 'gemini' ? configuredValue(fields, 'translation.gemini.service_tier').toLowerCase() : '';
+  const tierFactors = pricing.serviceTierFactors;
+  const tier: ServiceTier | null = !batch && tierFactors && (tierSetting === 'flex' || tierSetting === 'priority') ? tierSetting : null;
+  const tierFactor = tier && tierFactors ? tierFactors[tier] : 1;
+  const scale = (value: number | null, factor: number): number | null => (value === null ? null : value * factor);
   const rates = batch ? {
     input: baseRates.input * 0.5,
-    cacheRead: baseRates.cacheRead === null ? null : baseRates.cacheRead * batchCacheFactor,
-    cacheWrite: baseRates.cacheWrite === null ? null : baseRates.cacheWrite * 0.5,
+    cacheRead: scale(baseRates.cacheRead, batchCacheFactor),
+    cacheWrite: scale(baseRates.cacheWrite, 0.5),
     output: baseRates.output * 0.5,
+  } : tier ? {
+    input: baseRates.input * tierFactor,
+    cacheRead: scale(baseRates.cacheRead, tierFactor),
+    cacheWrite: scale(baseRates.cacheWrite, tierFactor),
+    output: baseRates.output * tierFactor,
   } : baseRates;
+  const tierLabel = tier === 'priority' ? 'Priority pricing' : tier === 'flex' ? 'Flex pricing' : null;
   const explicitCacheRead = promotion?.explicitCacheRead ?? pricing.explicitCacheRead;
   return {
     provider, model, providerLabel: pricing.providerLabel, displayName: pricing.displayName,
     rates: explicitQwenCache && explicitCacheRead !== undefined ? { ...rates, cacheRead: explicitCacheRead } : rates,
-    rateLabel: batch ? 'Batch API pricing' : promotion?.label ?? 'Standard API pricing',
+    rateLabel: batch ? 'Batch API pricing' : tierLabel ?? promotion?.label ?? 'Standard API pricing',
     condition: promotion?.description ?? null,
     cacheReadLabel: explicitQwenCache ? 'explicit cache read' : provider === 'qwen' ? 'implicit cache read' : 'cache read',
     cacheWriteLabel: 'cache write',
