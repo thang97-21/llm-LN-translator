@@ -1213,10 +1213,15 @@ translation:
     # caching through the chain. Batch waves put their shared prefix (system
     # instruction + replayed chapters) in one CachedContent when the estimated
     # saving beats the hourly storage cost by break_even_margin.
+    # gemini-4-argon: this whole block is inert -- explicit caching is not
+    # supported. Argon rides implicit caching on shared prefixes of 6,144+
+    # tokens (durable caching on by default per Google's Gemini Enterprise
+    # Argon guide; no switch exists on either API), so static content
+    # stays at the start of the prompt: master policy, then volume context.
     caching:
       enabled: true
       mode: auto                     # auto | always | never
-      min_tokens: 4096               # API minimum for every supported model
+      min_tokens: 4096               # explicit-cache create minimum (not Argon's 6,144 implicit floor)
       ttl_seconds: 3600              # extended while the job runs; deleted on landing
       expected_wave_hours: 1.0
       break_even_margin: 1.5

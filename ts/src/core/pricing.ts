@@ -179,7 +179,7 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
       rates: { input: 2, cacheRead: 0.1, cacheWrite: null, output: 10 },
     },
     serviceTierFactors: { flex: 0.5, priority: 1.8 },
-    note: 'Output includes thinking tokens. Implicit caching only — no explicit cache, no storage charge. No >200K tier: the whole 1,048,576-token window bills flat. Not on the Free tier. Search/Maps grounding: 5,000 free requests/month (shared across Gemini 3+), then $14 per 1,000.',
+    note: 'Output includes thinking tokens. Implicit caching only — cache reads bill at 5% of input (95% off) on shared prefixes of 6,144+ tokens; durable caching on by default (per Google’s Gemini Enterprise Argon guide); no explicit cache, no storage charge. No >200K tier: the whole 1,048,576-token window bills flat. Not on the Free tier. Search/Maps grounding: 5,000 free requests/month (shared across Gemini 3+), then $14 per 1,000.',
   },
   'gemini-3.1-pro-preview': {
     providerLabel: 'Google Gemini', displayName: 'Gemini 3.1 Pro Preview', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-pro-preview', sourceLabel: 'Gemini API pricing',

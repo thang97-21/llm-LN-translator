@@ -118,6 +118,8 @@ class GeminiTranslator:
             logger.info("[GEMINI-ANCHORS] %d verbatim anchor(s) loaded for %s", len(self._anchors), self.volume_id)
         self.system_segments = build_system_segments(prompt_path=get_gemini_prompt_path(), context_xml=context_xml)
         self.system_instruction = join_system_segments(self.system_segments)
+        if not dry_run:
+            self.client.log_implicit_cache_plan(self.system_instruction)
         if self.client.conversation_manager is not None:
             self.client.conversation_manager.bind_system(self.system_segments)
         self._previous_guidance_text: Optional[str] = None
@@ -755,8 +757,19 @@ class GeminiTranslator:
 
             cache_name = ""
             # Argon is implicit-cache only; asking for a CachedContent there
-            # is a guaranteed refusal, so it is not attempted.
+            # is a guaranteed refusal, so it is not attempted. The wave's
+            # requests still share system + history byte for byte, which is
+            # exactly what implicit caching keys on.
             cacheable = cache.mode != "never" and self.client.supports_explicit_caching
+            if not self.client.supports_explicit_caching:
+                # Character lower bound, no count_tokens round trip for a log line.
+                approx = (len(self.system_instruction) + sum(
+                    len(str(part.get("text") or "")) for item in history for part in item.get("parts", []))) // 4
+                floor = self.client.implicit_cache_min_tokens
+                logger.info(
+                    "[GEMINI-CACHE] wave %d: implicit caching only, shared prefix ≈%d tokens %s the %d-token floor",
+                    wave_number, approx, "clears" if approx >= floor else "is under", floor,
+                )
             prefix_tokens = cache.count_tokens(self.system_instruction, history) if cacheable else 0
             if prefix_tokens and cache.should_cache(prefix_tokens, len(wave)):
                 try:

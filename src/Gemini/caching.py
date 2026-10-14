@@ -11,6 +11,11 @@ carrier and the cache key.
 Explicit caching is a ``generateContent`` feature only -- the Interactions API
 does not support it, and relies on implicit caching through
 ``previous_interaction_id`` instead -- so the sync path never comes here.
+Gemini 4 Argon never comes here either: explicit caching is unsupported on
+it at all, on either API, and every Argon call rides implicit caching
+(prefixes of 6,144+ tokens; "durable caching enabled by default" per the
+Gemini Enterprise Argon guide -- the Developer API's ZDR page instead
+describes implicit caching as RAM-only with a 24-hour TTL).
 
 Storage is billed per hour, and that decides everything. At 3.8 Flash's intro
 rates a cached token costs $0.50/MTok/hour to keep, while each batch request
@@ -41,8 +46,10 @@ from src.Deepseek.common.token_telemetry import _rates_for_model
 
 logger = logging.getLogger(__name__)
 
-# Below this many tokens the API refuses to create a cache, and implicit
-# caching covers the prefix anyway. 4,096 for every model this route supports.
+# Below this many tokens the API refuses to create an EXPLICIT cache. 4,096
+# for every model this module ever serves; Gemini 4 Argon never reaches it
+# (explicit caching unsupported) and its separate implicit floor, 6,144, is
+# IMPLICIT_CACHE_MIN_TOKENS in client.py.
 DEFAULT_MIN_CACHE_TOKENS = 4096
 
 

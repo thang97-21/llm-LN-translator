@@ -89,6 +89,18 @@ DEFAULT_CONTEXT_WINDOW = 1_000_000
 DEFAULT_LONG_DECODE_OUTPUT = 262_144
 # Argon is implicit-cache only; a CachedContent create is refused.
 EXPLICIT_CACHE_UNSUPPORTED = ("gemini-4-argon",)
+# Shortest shared prefix implicit caching will hit, per model. Google's two
+# doc sets disagree for Argon (checked 2026-10-14): the Gemini Enterprise
+# Argon guide says "shared prompt prefixes of 6,144 tokens or more, with
+# durable caching enabled by default"; the Developer API's Interactions
+# caching table still lists 4,096. The higher figure is taken on purpose --
+# if the real floor is 4,096, prefixes of 4,096-6,143 merely go unscored;
+# the lower one would score uncacheable prefixes as misses and raise false
+# alarms. Neither doc set names a request field for durable caching, so
+# there is nothing to send: it is on by default and not configurable. This
+# is NOT caching.min_tokens, which is the explicit-cache create floor.
+IMPLICIT_CACHE_MIN_TOKENS: Dict[str, int] = {"gemini-4-argon": 6_144}
+DEFAULT_IMPLICIT_CACHE_MIN_TOKENS = 4_096
 # generateContent per-request output on Argon: 32K non-streaming (the Batch
 # API's shape). Other models keep MAX_OUTPUT_TOKENS.
 GENERATE_CONTENT_OUTPUT_CEILING: Dict[str, int] = {"gemini-4-argon": 32_768}
@@ -192,6 +204,7 @@ class GeminiClient:
             "recovered_prefix_tokens": 0,
             "breakpoint_opportunities": 0,
             "breakpoint_successes": 0,
+            "below_floor_calls": 0,
             "breakpoint_success_rate": 0.0,
             "prefix_recovery": 0.0,
             "total_cache_coverage": 0.0,
@@ -261,6 +274,27 @@ class GeminiClient:
     @property
     def supports_explicit_caching(self) -> bool:
         return self.model not in EXPLICIT_CACHE_UNSUPPORTED
+
+    @property
+    def implicit_cache_min_tokens(self) -> int:
+        return IMPLICIT_CACHE_MIN_TOKENS.get(self.model, DEFAULT_IMPLICIT_CACHE_MIN_TOKENS)
+
+    def log_implicit_cache_plan(self, system_text: str) -> None:
+        """Say once, up front, whether the static prefix alone can cache.
+
+        A lower-bound estimate (4 chars/token): the question is "does it
+        clear the floor", and an over-estimate would answer yes wrongly. The
+        chain usually crosses the floor by the second chapter either way;
+        this only tells the operator whether the FIRST call can hit."""
+        estimate = len(system_text) // 4
+        floor = self.implicit_cache_min_tokens
+        logger.info(
+            "[GEMINI-CACHE] %s: %s; static prefix ≈%d tokens %s the %d-token implicit floor",
+            self.model,
+            "implicit caching only (explicit unsupported)" if not self.supports_explicit_caching
+            else "implicit caching (explicit on batch waves)",
+            estimate, "clears" if estimate >= floor else "is under", floor,
+        )
 
     def attach_conversation(self, *, work_dir, volume_id: str, conversation_config: Optional[Dict[str, Any]] = None):
         from src.Gemini.conversation import GeminiConversationManager
@@ -592,7 +626,15 @@ class GeminiClient:
         telemetry["thought_tokens"] = int(telemetry["thought_tokens"]) + int(usage.reasoning_tokens)
         telemetry["cache_read_tokens"] = int(telemetry["cache_read_tokens"]) + cached
 
-        if chained and self._previous_chain_input > 0:
+        # A prefix under the implicit floor cannot hit; scoring it would book a
+        # miss the cache was never able to avoid. A gap past the cache TTL
+        # (the Enterprise guide gives 15-20 minutes, e.g. after a long
+        # decode) can still miss legitimately -- that one is scored.
+        floor = self.implicit_cache_min_tokens
+        cacheable = chained and self._previous_chain_input >= floor
+        if chained and 0 < self._previous_chain_input < floor:
+            telemetry["below_floor_calls"] = int(telemetry.get("below_floor_calls", 0)) + 1
+        if cacheable:
             expected = self._previous_chain_input
             recovered = min(cached, expected)
             telemetry["breakpoint_opportunities"] = int(telemetry["breakpoint_opportunities"]) + 1
@@ -630,7 +672,7 @@ class GeminiClient:
             float(economics["baseline_input_cost_usd"]) - float(economics["actual_input_cost_usd"]), 8)
 
         monitor = ((self._cfg.get("caching", {}) or {}).get("cache_monitor", {}) or {})
-        if bool(monitor.get("enabled", True)) and telemetry["calls"] >= 2 and chained:
+        if bool(monitor.get("enabled", True)) and telemetry["calls"] >= 2 and cacheable:
             threshold = float(monitor.get("warn_threshold_cache_hit_ratio", 0.60) or 0.60)
             if coverage < threshold:
                 logger.warning(

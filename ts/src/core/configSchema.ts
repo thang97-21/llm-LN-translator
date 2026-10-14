@@ -491,7 +491,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
   { path: 'translation.gemini.long_decode.max_consecutive_poll_failures', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Maximum Poll Failures', kind: 'integer', min: 1,
     description: 'Consecutive failed polls tolerated before the decode is abandoned.' },
   { path: 'translation.gemini.caching.enabled', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Status', kind: 'boolean',
-    description: 'Put each batch wave’s shared prefix in one CachedContent when it pays. Sync uses implicit caching. Inert on gemini-4-argon, which supports implicit caching only.' },
+    description: 'Put each batch wave’s shared prefix in one CachedContent when it pays. Sync uses implicit caching. Inert on gemini-4-argon: explicit caching is unsupported, and Argon caches implicitly on shared prefixes of 6,144+ tokens (durable caching on by default per Google’s Gemini Enterprise Argon guide; not configurable on either API).' },
   { path: 'translation.gemini.caching.mode', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Cache Mode', kind: 'enum', choices: GEMINI_CACHE_MODE_CHOICES,
     description: 'auto creates a cache only when estimated saving beats hourly storage cost by the break-even margin.' },
   { path: 'translation.gemini.caching.ttl_seconds', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Cache TTL (seconds)', kind: 'integer', min: 300,

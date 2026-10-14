@@ -105,7 +105,9 @@ export function loadRuntimeConfigLines(): ConfigLine[] {
     // sits at the same indent earlier in the file and would shadow this match.
     const joined = lines.join('\n');
     const translationStart = joined.indexOf('\ntranslation:');
-    const providerMatch = /^\s*provider:\s*(deepseek|qwen|openai|anthropic)\s*(?:#.*)?$/m.exec(translationStart >= 0 ? joined.slice(translationStart) : joined);
+    // Every route must be listed: an unmatched provider falls through to the
+    // deepseek default and the panel quietly shows the wrong route's settings.
+    const providerMatch = /^\s*provider:\s*(deepseek|qwen|openai|anthropic|gemini)\s*(?:#.*)?$/m.exec(translationStart >= 0 ? joined.slice(translationStart) : joined);
     const menuKey = `${providerMatch?.[1] ?? 'deepseek'}:`;
     for (const rawLine of lines) {
       const trimmed = rawLine.trim();
@@ -211,6 +213,11 @@ export function humanizeConfigValue(key: string, value: string): { text: string;
   if (value === 'claude-sonnet-5') return { text: 'Claude Sonnet 5', boolState: null };
   if (value === 'claude-opus-5') return { text: 'Claude Opus 5', boolState: null };
   if (value === 'claude-fable-5-1') return { text: 'Claude Fable 5.1', boolState: null };
+  // Mirrors SUPPORTED_MODELS / MODEL_ID_ALIASES in src/Gemini/client.py.
+  if (value === 'gemini-4-argon') return { text: 'Gemini 4 Argon', boolState: null };
+  if (value === 'gemini-3.8-flash' || value === 'gemini-3.8') return { text: 'Gemini 3.8 Flash', boolState: null };
+  if (value === 'gemini-3.6-flash' || value === 'gemini-3.6') return { text: 'Gemini 3.6 Flash', boolState: null };
+  if (value === 'gemini-3.1-pro-preview' || value === 'gemini-3.1-pro') return { text: 'Gemini 3.1 Pro Preview', boolState: null };
   // Retired 2026-09-03, kept so an unmigrated config still renders a readable
   // label instead of a bare id; the client normalises it to claude-fable-5-1.
   if (value === 'claude-fable-5' || value === 'claude-fable-5.1') return { text: 'Claude Fable 5.1', boolState: null };
