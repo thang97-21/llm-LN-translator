@@ -25,9 +25,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from src.Deepseek.common.atomic_io import atomic_write_json, atomic_write_text
-from src.Deepseek.common.chapter_signals import build_chapter_signal_guidance, parse_chapter_signals
+from src.Deepseek.common.chapter_signals import (
+    build_chapter_signal_guidance,
+    chapter_qualifies_for_tools,
+    parse_chapter_signals,
+)
 from src.Deepseek.common.config import WORK_DIR, get_target_language
 from src.Deepseek.common.llm_types import LLMTermination
+from src.Deepseek.common.refusal_guard import detect_refusal
+from src.Deepseek.common.structural_fidelity import parse_chapter_titles
 from src.Deepseek.translator.config import (
     get_conversation_config,
     get_continuation_config,
@@ -35,6 +41,7 @@ from src.Deepseek.translator.config import (
     get_optimizations_config,
     get_post_processing_config,
     get_thinking_log_config,
+    get_websearch_config,
 )
 from src.Deepseek.translator.context_manager import load_context_xml
 from src.Deepseek.translator.deepseek_client import DeepSeekClient
@@ -66,6 +73,23 @@ _CJK_LEAK_RE = re.compile(
     r"[぀-ヿ㐀-䶿一-鿿ｦ-ﾟ]"
 )
 
+_FIRST_H1_RE = re.compile(r"(?m)^#\s+(.+?)\s*$")
+
+
+class EmptyTranslationError(RuntimeError):
+    """The model returned no chapter text on the content channel (and the
+    client's reasoning-channel salvage declined to recover one). Raised before
+    anything is committed or written, so the chapter stays pending."""
+
+
+class WrongChapterError(RuntimeError):
+    """The output is a re-translation of an earlier chapter, not this one."""
+
+
+def _first_h1(text: str) -> Optional[str]:
+    match = _FIRST_H1_RE.search(text or "")
+    return " ".join(match.group(1).split()).casefold() if match else None
+
 
 class DeepSeekTranslator:
     """Bare Phase 2 client: JP markdown in, EN markdown out, via DeepSeek V4 Pro."""
@@ -88,9 +112,20 @@ class DeepSeekTranslator:
         # (conversation-accumulated payload shape, for multi-turn volumes).
         self.dry_run = dry_run
 
-        self.client = DeepSeekClient()
+        retry_model = self._config.get("retry_model")
+        self.client = (
+            DeepSeekClient(
+                model=retry_model["model"],
+                thinking=retry_model["thinking"]["enabled"],
+                reasoning_effort=retry_model["thinking"]["effort"],
+            )
+            if retry_model else DeepSeekClient()
+        )
 
-        conversation_cfg = get_conversation_config()
+        conversation_cfg = dict(get_conversation_config())
+        if retry_model:
+            conversation_cfg["enabled"] = True
+            conversation_cfg["persistence_file"] = ".context/deepseek_retry_conversation.json"
         if conversation_cfg.get("enabled", True):
             self.client.attach_conversation(
                 work_dir=self.work_dir,
@@ -100,6 +135,7 @@ class DeepSeekTranslator:
 
         self.optimizations = get_optimizations_config()
         self.post_processing = get_post_processing_config()
+        self._websearch_cfg = get_websearch_config()
 
         continuation_cfg = get_continuation_config()
         self.continuation_enabled = bool(continuation_cfg.get("enabled", True))
@@ -144,12 +180,14 @@ class DeepSeekTranslator:
         self._eps_signals: Dict[str, List[Dict[str, Any]]] = parse_eps_signals(context_xml)
         self._chapter_signals = parse_chapter_signals(context_xml)
         self._volume_type: str = parse_volume_type(context_xml)
+        self._chapter_titles: Dict[str, str] = parse_chapter_titles(context_xml) if context_xml else {}
 
         voice_block = self._build_volume_voice_anchor()
         self.system_instruction = build_system_instruction(
             context_xml=context_xml,
             voice_block=voice_block,
             prompt_path=get_master_prompt_path(),
+            web_search_enabled=bool(self._websearch_cfg.get("enabled", False)),
         )
 
     def _build_volume_voice_anchor(self) -> Optional[str]:
@@ -249,10 +287,18 @@ class DeepSeekTranslator:
         # Rotate: current becomes previous for the next chapter's comparison.
         self._previous_guidance_text = current_guidance if current_guidance else None
 
+        # Economic gate, same rule as the Anthropic route: search only where the
+        # chapter carries a real risk signal, unless require_signal is false.
+        if bool(self._websearch_cfg.get("require_signal", True)):
+            websearch_enable = chapter_qualifies_for_tools(self._chapter_signals.get(chapter_id), eps_band)
+        else:
+            websearch_enable = True
+
         response = self.client.generate(
             prompt=user_message,
             system_instruction=self.system_instruction,
             dry_run=self.dry_run,
+            websearch_enable=websearch_enable,
         )
 
         if response.provider_metadata.get("dry_run"):
@@ -267,6 +313,12 @@ class DeepSeekTranslator:
             return f"[DRY RUN — no translation performed. Payload written to {out_path}]"
 
         from src.Deepseek.common.token_telemetry import log_call
+        # The first call's staged turn carries the real chapter prompt. After a
+        # continuation, `response` is the LAST call — committing it stored the
+        # continuation prompt plus a mid-sentence tail as the chapter's history
+        # (ec1530 CHAPTER_02), leaving the next chapter with only CHAPTER_01 as
+        # a coherent exemplar, which it then re-translated.
+        first_pending_turn = getattr(response, "conversation_pending_turn", None)
         # Output-cap continuation loop. On this endpoint max_tokens caps
         # reasoning + translation text TOGETHER, so a heavily-reasoned
         # chapter can be cut mid-scene long before the text alone would fill
@@ -328,6 +380,9 @@ class DeepSeekTranslator:
                 ),
                 system_instruction=self.system_instruction,
                 dry_run=False,
+                # A continuation resumes prose mid-sentence; any lookup that
+                # chapter needed happened on the first call.
+                websearch_enable=False,
             )
             if response.provider_metadata.get("dry_run"):
                 break
@@ -342,14 +397,94 @@ class DeepSeekTranslator:
             "\n".join(part for part in raw_parts if part and part.strip())
         )
 
-        self.client.commit_conversation_turn(
-            response=response,
-            chapter_id=chapter_id,
-            output_path=self._default_output_path(chapter_id),
-            canonical_output=en_text,
-        )
+        # Guards run before the conversation commit and before the caller's
+        # file write: a rejected chapter leaves no history turn, no 0-byte EN
+        # file, and stays pending for the next run.
+        if not en_text.strip():
+            raise EmptyTranslationError(
+                f"{chapter_id}: DeepSeek returned an empty content channel "
+                f"({sum(len(p) for p in thinking_parts)} chars of reasoning, see "
+                f"{self.thinking_log_dir_name}/{chapter_id}_THINKING.md); "
+                "nothing committed or written."
+            )
+        refusal_reason = detect_refusal(en_text, jp_chars=len(jp_source))
+        if refusal_reason:
+            raise RuntimeError(f"{chapter_id}: {refusal_reason}; nothing committed or written")
+        replayed = self._replayed_prior_chapter(chapter_id, Path(chapter_path).parent, jp_source, en_text)
+        if replayed:
+            raise WrongChapterError(
+                f"{chapter_id}: output heading matches already-translated {replayed} "
+                "while the JP headings differ — the model re-translated an earlier "
+                "chapter; nothing committed or written."
+            )
+
+        output_path = self._default_output_path(chapter_id)
+        if continuation_count and isinstance(first_pending_turn, dict):
+            self.client.commit_conversation_content(
+                chapter_id=chapter_id,
+                user_prompt=str(first_pending_turn.get("user_prompt") or ""),
+                assistant_response=en_text,
+                canonical_output=en_text,
+                output_path=output_path,
+                cache_telemetry=dict(
+                    (getattr(response, "conversation_pending_turn", None) or {}).get("telemetry") or {}
+                ),
+            )
+        else:
+            self.client.commit_conversation_turn(
+                response=response,
+                chapter_id=chapter_id,
+                output_path=output_path,
+                canonical_output=en_text,
+            )
 
         return en_text
+
+    def _replayed_prior_chapter(
+        self,
+        chapter_id: str,
+        jp_dir: Path,
+        jp_source: str,
+        en_text: str,
+    ) -> Optional[str]:
+        """Return the id of another chapter this output re-translates, if any.
+
+        A replay shows up as this chapter's EN heading equalling another
+        chapter's. Matching this chapter's own context.xml title_en always
+        passes, so bookends that share a subtitle (序章『X』/終章『X』) are safe.
+        A known title that does not match rejects on equality with another
+        chapter's title_en or EN heading. Without a title_en, fall back to the
+        JP headings: an equal EN heading only counts when they differ.
+        """
+        heading = _first_h1(en_text)
+        if not heading:
+            return None
+        own_title = self._chapter_titles.get(chapter_id)
+        if own_title:
+            if _first_h1(f"# {own_title}") == heading:
+                return None
+            for other_id, title in sorted(self._chapter_titles.items()):
+                if other_id != chapter_id and _first_h1(f"# {title}") == heading:
+                    return other_id
+        en_dir = self.work_dir / "EN"
+        if not en_dir.is_dir():
+            return None
+        jp_heading = _first_h1(jp_source)
+        for prior_en in sorted(en_dir.glob("*_EN.md")):
+            prior_id = prior_en.name[: -len("_EN.md")]
+            if prior_id == chapter_id:
+                continue
+            try:
+                if _first_h1(prior_en.read_text(encoding="utf-8")) != heading:
+                    continue
+                if own_title:
+                    return prior_id
+                prior_jp = (jp_dir / f"{prior_id}.md").read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if _first_h1(prior_jp) != jp_heading:
+                return prior_id
+        return None
 
     def _maybe_write_thinking_log(
         self,
@@ -490,6 +625,8 @@ def _update_manifest_after_translation(work_dir: Path, translated_stems: set) ->
         source_stem = Path(str(entry.get("source_file", ""))).stem
         if source_stem in translated_stems:
             entry["translation_status"] = "completed"
+            entry.pop("last_failure", None)
+            entry.pop("refusal", None)
 
     completed = sum(1 for c in chapters if isinstance(c, dict) and c.get("translation_status") == "completed")
     manifest.setdefault("pipeline_state", {})["translator"] = {

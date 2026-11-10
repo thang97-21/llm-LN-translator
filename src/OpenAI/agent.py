@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from src.Deepseek.common.atomic_io import atomic_write_json, atomic_write_text
 from src.Deepseek.common.config import WORK_DIR, get_safety_fallback_config
 from src.Deepseek.common.llm_types import LLMTermination
-from src.Deepseek.common.safety_fallback import fallback_translate_chapter
+from src.Deepseek.common.safety_fallback import fallback_prose_refusal, fallback_translate_chapter
 from src.Deepseek.common.token_telemetry import log_call
 from src.Deepseek.translator.config import get_thinking_log_config
 from src.Deepseek.translator.thinking_output import merge_thinking_log, split_thinking_from_output
@@ -289,6 +289,13 @@ class OpenAITranslator:
             api_thinking="\n\n".join(thinking_parts) or None,
             leaked_blocks=leaked_blocks,
         )
+        fallback_text = fallback_prose_refusal(
+            text=text, jp_source=jp_source, work_dir=self.work_dir,
+            volume_id=self.volume_id, chapter_path=chapter_path,
+            chapter_id=chapter_id, source_provider="OpenAI",
+        )
+        if fallback_text is not None:
+            return fallback_text
         if manager is not None:
             manager.commit(
                 chapter_id=chapter_id,

@@ -27,7 +27,13 @@ from src.Deepseek.common.config import PIPELINE_ROOT, WORK_DIR, get_safety_fallb
 from src.Deepseek.common.illustration_reinjection import reinject
 from src.Deepseek.common.llm_types import LLMResponse, LLMTermination
 from src.Deepseek.common.safety_fallback import fallback_translate_chapter
-from src.Deepseek.common.structural_fidelity import DEFAULT_RATIO_TOLERANCE, length_ratio, structural_report
+from src.Deepseek.common.structural_fidelity import (
+    DEFAULT_RATIO_TOLERANCE,
+    length_ratio,
+    parse_chapter_titles,
+    structural_blocking_reasons,
+    structural_report,
+)
 from src.Deepseek.common.token_telemetry import log_call
 from src.Deepseek.common.verbatim_anchors import (
     anchors_in_source,
@@ -114,6 +120,7 @@ class GeminiTranslator:
         self._chapter_signals = parse_chapter_signals(context_xml)
         self._volume_type = parse_volume_type(context_xml)
         self._anchors = merge_bible_anchors(parse_anchors(context_xml), self._series_bible_anchors_path())
+        self._chapter_titles = parse_chapter_titles(context_xml)
         if self._anchors:
             logger.info("[GEMINI-ANCHORS] %d verbatim anchor(s) loaded for %s", len(self._anchors), self.volume_id)
         self.system_segments = build_system_segments(prompt_path=get_gemini_prompt_path(), context_xml=context_xml)
@@ -574,7 +581,10 @@ class GeminiTranslator:
             reconcile_chapter(self._anchors, chapter_id=chapter_id, jp_source=jp_source, en_text=en_text)
             if self._anchors else []
         )
-        structural_rows = structural_report(jp_source, en_text, self._peer_length_ratios(chapter_id), tolerance=tolerance)
+        structural_rows = structural_report(
+            jp_source, en_text, self._peer_length_ratios(chapter_id), tolerance=tolerance,
+            title_en=self._chapter_titles.get(chapter_id),
+        )
 
         path = self.work_dir / ".context" / "anchor_reconciliation.json"
         try:
@@ -601,22 +611,19 @@ class GeminiTranslator:
             for row in anchor_flagged if str(row.get("status")) in block_on
         )
         self._write_anchor_warnings(existing.get("chapters") or {})
+        for detail in structural_blocking_reasons(structural_rows):
+            logger.error("[GEMINI-FIDELITY] %s: %s", chapter_id, detail)
+            if "structural" in block_on:
+                blocking.append(detail)
         for row in structural_rows:
-            status = str(row.get("status") or "")
-            if row.get("check") == "illustration_parity" and status == "mismatch":
-                detail = (
-                    f"illustration parity: source has {row.get('jp_count')}, output has {row.get('en_count')}; "
-                    f"missing={row.get('missing')} unexpected={row.get('unexpected')}"
-                )
-                logger.error("[GEMINI-FIDELITY] %s: %s", chapter_id, detail)
-                if "structural" in block_on:
-                    blocking.append(detail)
-            elif row.get("check") == "length_ratio" and status == "outlier":
+            if row.get("check") == "length_ratio" and str(row.get("status") or "") == "outlier":
                 logger.warning(
                     "[GEMINI-FIDELITY] %s: translated bulk is an outlier (ratio=%s, median=%s, deviation=%s) "
                     "— worth a look, not blocking",
                     chapter_id, row.get("ratio"), row.get("median"), row.get("deviation"),
                 )
+            elif row.get("check") == "output_shape" and row.get("warnings"):
+                logger.warning("[GEMINI-FIDELITY] %s: %s — not blocking", chapter_id, "; ".join(row["warnings"]))
         if blocking and not gate_enabled:
             logger.warning(
                 "[GEMINI-FIDELITY] %s: %d problem(s) found but the gate is disabled: %s",
@@ -1043,6 +1050,7 @@ def reconcile_manifest_from_disk(work_dir: Path) -> Dict[str, str]:
     except OSError:
         context_xml = ""
     anchors = parse_anchors(context_xml)
+    titles = parse_chapter_titles(context_xml)
     cfg = get_gemini_fidelity_config()
     block_on = {str(item).strip().lower() for item in (cfg.get("block_on") or ["missing", "drifted", "structural"])}
     try:
@@ -1082,11 +1090,9 @@ def reconcile_manifest_from_disk(work_dir: Path) -> Dict[str, str]:
             if str(row.get("status")) in ("missing", "drifted") and str(row.get("status")) in block_on
         ]
         if "structural" in block_on:
-            reasons.extend(
-                "illustration parity: source %s, output %s" % (row.get("jp_count"), row.get("en_count"))
-                for row in structural_report(jp_source, en_text, peers, tolerance=tolerance)
-                if row.get("check") == "illustration_parity" and str(row.get("status")) == "mismatch"
-            )
+            reasons.extend(structural_blocking_reasons(
+                structural_report(jp_source, en_text, peers, tolerance=tolerance, title_en=titles.get(stem))
+            ))
         if reasons:
             entry["translation_status"] = "blocked"
             entry["last_failure"] = "; ".join(reasons)

@@ -34,7 +34,18 @@ _THINKING_BLOCK_TYPES = ("thinking", "redacted_thinking")
 # claude-opus-5-5, or claude-opus-5-5 to claude-sonnet-5-5) has the old
 # blocks dropped by the API before the model sees them -- the request
 # succeeds, unbilled.
-PREFIX_BOUND_THINKING_MODELS = ("claude-fable-5-1", "claude-mythos-5-1", "claude-opus-5-5", "claude-sonnet-5-5")
+#
+# claude-fable-5-2 / claude-mythos-5-2 (added 2026-11-10) enforce the check
+# for EVERY account, not just new ones, so the strip is mandatory there rather
+# than precautionary. They read blocks from Fable 5.1, Opus 5.5, Sonnet 5.5 and
+# Haiku 5.5; nothing but each other reads theirs. claude-haiku-5-5 (added the
+# same day) enforces it on the same new-account default as Sonnet 5.5, and
+# reads Sonnet 5 / Opus 4.8 / older blocks but none from Opus 5.x, Sonnet 5.5,
+# Fable, or Mythos.
+PREFIX_BOUND_THINKING_MODELS = (
+    "claude-fable-5-1", "claude-mythos-5-1", "claude-fable-5-2", "claude-mythos-5-2",
+    "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+)
 
 
 class AnthropicConversationManager:

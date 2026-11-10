@@ -52,6 +52,29 @@ signature binds the conversation prefix that produced it, so replaying a
 block after the history in front of it changed is a 400. That constraint is
 enforced in conversation.py, not here — see
 AnthropicConversationManager._strip_thinking_blocks.
+
+claude-fable-5-2 (added 2026-11-10 ALONGSIDE claude-fable-5-1, not in place
+of it): $8/$40 per MTok against Fable 5.1's $10/$50, same always-on adaptive
+thinking, effort default "high", 1M context / 128K output. Three differences
+matter here: the conversation-prefix check is enforced for EVERY account
+regardless of age (Fable 5.1 only enforces it on accounts created on or after
+2026-08-31); Fable 5.1 cannot read Fable 5.2's thinking blocks; and a Fable 5.2
+executor accepts only a Fable 5.2 or Mythos 5.2 advisor -- Fable 5.1 included
+is a 400. Source: platform.claude.com/docs/en/models/fable-5-2/migration-guide
+(fetched 2026-11-10).
+
+claude-haiku-5-5 (added 2026-11-10): the first Haiku this route admits. Unlike
+Haiku 4.5 it is adaptive-thinking-only with no budget_tokens, rejects
+non-default sampling params, and shares the 1M/128K profile -- so it fits.
+Its two quirks: effort defaults to "medium" (the route sends it explicitly
+anyway), and "disabled" thinking is accepted only at effort high or below.
+The disabled branch in generate() sends no output_config at all, so that 400
+cannot trigger from here. It binds thinking to the prefix like Fable 5.1, and
+it has NO server-side refusal fallback -- irrelevant to this route, which
+handles refusals client-side (agent.py's DeepSeek fallback) and never sends
+`fallbacks`. Pricing is two-tier by prompt length; see token_telemetry.py.
+Source: claude-api skill's Haiku 5.5 migration guide and
+platform.claude.com/docs/en/about-claude/pricing (fetched 2026-11-10).
 """
 
 from __future__ import annotations
@@ -74,7 +97,8 @@ logger = logging.getLogger(__name__)
 # executor the plaintext Advisor Mode route (claude-opus-4-8 / claude-sonnet-5
 # as advisor) still works against, per ADVISOR_COMPATIBILITY below.
 SUPPORTED_MODELS = (
-    "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5-1"
+    "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5-1",
+    "claude-fable-5-2", "claude-haiku-5-5",
 )
 
 # These models reject `thinking: {type: "disabled"}` outright — thinking is
@@ -86,7 +110,11 @@ SUPPORTED_MODELS = (
 #
 # claude-sonnet-5-5 is deliberately NOT here: it can turn thinking off, just
 # not via "disabled" -- see BETWEEN_TOOLS_ONLY_MODELS below.
-THINKING_ALWAYS_ON_MODELS = ("claude-fable-5-1", "claude-opus-5-5")
+#
+# claude-haiku-5-5 is likewise absent: like claude-opus-5 it accepts
+# "disabled" at effort high or below, and the disabled branch never sends an
+# effort, so the plain "disabled" request is valid for it.
+THINKING_ALWAYS_ON_MODELS = ("claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5")
 
 # claude-sonnet-5-5's equivalent of "disabled" is `thinking: {type:
 # "between_tools"}` -- sending "disabled" itself is a 400 on this model.
@@ -108,6 +136,10 @@ BETWEEN_TOOLS_ONLY_MODELS = ("claude-sonnet-5-5",)
 MODEL_ID_ALIASES = {
     "claude-fable-5.1": "claude-fable-5-1",
     "claude-fable-5": "claude-fable-5-1",
+    # claude-fable-5-1 is NOT aliased forward to 5-2: both are live, and a
+    # silent hop would change price, advisor rules, and the prefix check.
+    "claude-fable-5.2": "claude-fable-5-2",
+    "claude-haiku-5.5": "claude-haiku-5-5",
     # claude-sonnet-5 is NOT aliased forward -- it is a live, supported
     # executor (SUPPORTED_MODELS above), kept for the plaintext advisor
     # route, not a retired id. Only the dotted/typo spellings normalise.
@@ -164,24 +196,45 @@ def normalize_model_id(model: str) -> str:
 #   change for this (the request shape is identical either way); it only
 #   changes what agent.py::_advisor_consult_texts will ever find in the
 #   response for THIS executor specifically.
+#
+# claude-fable-5-2 / claude-mythos-5-2 as ADVISOR (added 2026-11-10): the
+# Fable 5.2 migration guide states "every executor model accepts it" and that
+# its advice comes back encrypted, so both are appended to every row. As an
+# EXECUTOR, claude-fable-5-2 is the strictest row yet -- only Fable 5.2 /
+# Mythos 5.2; Fable 5.1 and Mythos 5.1 are a 400 against it.
+#
+# claude-haiku-5-5 as EXECUTOR (added 2026-11-10, from the Haiku 5.5 migration
+# guide): pairs with Opus 4.7 or later, Sonnet 5.5, Sonnet 5, any Fable or
+# Mythos model, or itself. Whether its advice is plaintext depends on the
+# advisor chosen, as on claude-sonnet-5 -- this executor forces nothing.
+_FABLE_5_2_ADVISORS = ("claude-fable-5-2", "claude-mythos-5-2")
 ADVISOR_COMPATIBILITY: Dict[str, tuple] = {
     "claude-opus-5-5": (
-        "claude-opus-5-5", "claude-mythos-5-1", "claude-fable-5-1"
+        "claude-opus-5-5", "claude-mythos-5-1", "claude-fable-5-1", *_FABLE_5_2_ADVISORS,
     ),
     "claude-sonnet-5-5": (
         "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5",
         "claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
+        *_FABLE_5_2_ADVISORS,
     ),
     "claude-sonnet-5": (
         "claude-mythos-5-1", "claude-fable-5-1", "claude-mythos-5", "claude-fable-5",
-        "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5", "claude-opus-5-5"
+        "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5", "claude-opus-5-5",
+        *_FABLE_5_2_ADVISORS,
     ),
     "claude-opus-5": (
         "claude-mythos-5-1", "claude-fable-5-1", "claude-mythos-5", "claude-fable-5",
-        "claude-opus-5","claude-opus-5-5"
+        "claude-opus-5", "claude-opus-5-5", *_FABLE_5_2_ADVISORS,
     ),
     "claude-fable-5-1": (
-        "claude-mythos-5-1", "claude-fable-5-1",
+        "claude-mythos-5-1", "claude-fable-5-1", *_FABLE_5_2_ADVISORS,
+    ),
+    "claude-fable-5-2": _FABLE_5_2_ADVISORS,
+    "claude-haiku-5-5": (
+        "claude-haiku-5-5", "claude-sonnet-5", "claude-sonnet-5-5",
+        "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
+        "claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
+        *_FABLE_5_2_ADVISORS,
     ),
 }
 

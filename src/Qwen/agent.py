@@ -13,7 +13,7 @@ from src.Deepseek.common.atomic_io import atomic_write_json
 from src.Deepseek.common.chapter_signals import build_chapter_signal_guidance, parse_chapter_signals
 from src.Deepseek.common.config import WORK_DIR, get_safety_fallback_config
 from src.Deepseek.common.llm_types import LLMTermination
-from src.Deepseek.common.safety_fallback import fallback_translate_chapter
+from src.Deepseek.common.safety_fallback import fallback_prose_refusal, fallback_translate_chapter
 from src.Deepseek.common.token_telemetry import log_call
 from src.Qwen.client import QwenClient
 from src.Qwen.config import get_qwen_config, get_qwen_continuation_config, get_qwen_conversation_config, get_qwen_optimization_config, get_qwen_prompt_path
@@ -159,6 +159,13 @@ class QwenTranslator:
             api_thinking="\n\n".join(thinking_parts) or None,
             leaked_blocks=leaked_blocks,
         )
+        fallback_text = fallback_prose_refusal(
+            text=text, jp_source=jp_source, work_dir=self.work_dir,
+            volume_id=self.volume_id, chapter_path=chapter_path,
+            chapter_id=chapter_id, source_provider="Qwen",
+        )
+        if fallback_text is not None:
+            return fallback_text
         output_path = self.work_dir / "EN" / f"{chapter_id}_EN.md"
         if self.client.conversation_manager:
             self.client.conversation_manager.commit(

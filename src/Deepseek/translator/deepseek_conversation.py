@@ -1143,3 +1143,20 @@ class DeepSeekConversationManager:
         self._record_cache_reset("seeded_from_canonical_files")
         self.persist()
         return True
+
+    def rebuild_from_completed_files(
+        self, chapters: Sequence[tuple[str, str, str, Path]]
+    ) -> None:
+        """Replace the fallback prefix with accepted, ordered canonical chapters."""
+        if not self.enabled:
+            raise RuntimeError("DeepSeek conversation is disabled")
+        self.state = self._new_state()
+        for chapter_id, jp_text, en_text, output_path in chapters:
+            self.seed_turn_from_files(
+                chapter_id=chapter_id,
+                jp_text=jp_text,
+                en_text=en_text,
+                output_path=output_path,
+            )
+        self._record_cache_reset("fallback_rebuilt_from_canonical_files")
+        self.persist()

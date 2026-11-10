@@ -21,8 +21,11 @@ export type ConfigFieldSpec = {
   readonly max?: number;
 };
 
-const MODEL_CHOICES = ['deepseek-v4-pro', 'deepseek-v4-flash'] as const;
-const MODEL_LABELS = ['DeepSeek-V4-Pro-0813', 'DeepSeek-V4-Flash-0731'] as const;
+// deepseek-flash leads because config.yaml selects it. deepseek-v4-flash stays
+// listed only so an older config isn't an unselectable value: DeepSeek retired
+// that model and serves the name as the 1017 build at Flash rates.
+const MODEL_CHOICES = ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash'] as const;
+const MODEL_LABELS = ['DeepSeek-V4.1-Flash-1017', 'DeepSeek-V4-Pro-0813', 'deepseek-v4-flash — retired alias of V4.1-Flash-1017'] as const;
 const PROVIDER_CHOICES = ['deepseek', 'qwen', 'openai', 'anthropic', 'gemini'] as const;
 const PROVIDER_LABELS = ['DeepSeek', 'Qwen', 'OpenAI', 'Anthropic', 'Google Gemini'] as const;
 // Mirrors SUPPORTED_MODELS / THINKING_LEVELS in src/Gemini/client.py. "minimal"
@@ -30,8 +33,8 @@ const PROVIDER_LABELS = ['DeepSeek', 'Qwen', 'OpenAI', 'Anthropic', 'Google Gemi
 // 3.8 Flash, 3.1 Pro and 4 Argon rather than letting every request 400.
 // Argon leads because config.yaml selects it — an absent default is an
 // unselectable default (the same trap the Qwen note below describes).
-const GEMINI_MODEL_CHOICES = ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.1-pro-preview'] as const;
-const GEMINI_MODEL_LABELS = ['Gemini 4 Argon — 1M shared window, long decode', 'Gemini 3.8 Flash', 'Gemini 3.6 Flash', 'Gemini 3.1 Pro Preview'] as const;
+const GEMINI_MODEL_CHOICES = ['gemini-4-argon', 'gemini-4-carbon', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.1-pro-preview'] as const;
+const GEMINI_MODEL_LABELS = ['Gemini 4 Argon — 1M shared window, long decode', 'Gemini 4 Carbon — Argon-family specs assumed (unverified, partner access)', 'Gemini 3.8 Flash', 'Gemini 3.6 Flash', 'Gemini 3.1 Pro Preview'] as const;
 const GEMINI_THINKING_LEVEL_CHOICES = ['high', 'medium', 'low', 'minimal'] as const;
 const GEMINI_SUMMARY_CHOICES = ['auto', 'none'] as const;
 const GEMINI_TIER_CHOICES = ['standard', 'flex', 'priority'] as const;
@@ -44,7 +47,8 @@ const QWEN_MODEL_CHOICES = ['qwen3.7-max', 'qwen3.8-max', 'qwen3.7-plus', 'qwen3
 const QWEN_MODEL_LABELS = ['Qwen 3.7 Max — frontier-class', 'Qwen 3.8 Max — frontier-class', 'Qwen 3.7 Plus — balanced', 'Qwen 3.7 Flash — economy'] as const;
 const ENDPOINT_CHOICES = ['https://api.deepseek.com/anthropic', 'https://api.deepseek.com'] as const;
 const ENDPOINT_LABELS = ['Anthropic', 'OpenAI'] as const;
-const EFFORT_CHOICES = ['max', 'high', 'medium', 'low'] as const;
+// DeepSeek documents low | high | max; medium and xhigh are silently remapped to high.
+const EFFORT_CHOICES = ['max', 'high', 'low'] as const;
 const OPENAI_REASONING_MODE_CHOICES = ['standard', 'pro'] as const;
 const OPENAI_REASONING_EFFORT_CHOICES = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 const OPENAI_REASONING_CONTEXT_CHOICES = ['auto', 'current_turn', 'all_turns'] as const;
@@ -60,12 +64,13 @@ const XTC_FORMAT_LABELS = ['XTC — 1-bit mono', 'XTCH — 2-bit grayscale, ~2×
 // The Anthropic route is deliberately scoped to the Claude-5 family that
 // shares one capability profile end to end (adaptive thinking, 1M context,
 // 128K output) — Claude Haiku 4.5 (manual budget_tokens thinking, 200K/64K)
-// is out of scope by design, so it is never offered here.
+// is out of scope by design, so it is never offered here. Claude Haiku 5.5
+// shed all three of those constraints, so it is offered.
 // Wire ids, not display names: Anthropic model ids never contain a dot, so
 // the id is 'claude-fable-5-1' while the label reads 'Claude Fable 5.1'.
 // Mirrors SUPPORTED_MODELS in src/Anthropic/client.py.
-const ANTHROPIC_MODEL_CHOICES = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5', 'claude-fable-5-1'] as const;
-const ANTHROPIC_MODEL_LABELS = ['Claude Opus 5.5', 'Claude Sonnet 5.5', 'Claude Sonnet 5', 'Claude Opus 5', 'Claude Fable 5.1'] as const;
+const ANTHROPIC_MODEL_CHOICES = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-haiku-5-5'] as const;
+const ANTHROPIC_MODEL_LABELS = ['Claude Opus 5.5', 'Claude Sonnet 5.5', 'Claude Sonnet 5', 'Claude Opus 5', 'Claude Fable 5.1', 'Claude Fable 5.2', 'Claude Haiku 5.5'] as const;
 const ANTHROPIC_DISPLAY_CHOICES = ['summarized', 'omitted'] as const;
 const ANTHROPIC_EFFORT_CHOICES = ['max', 'xhigh', 'high', 'medium', 'low'] as const;
 const ANTHROPIC_TTL_CHOICES = ['5m', '1h'] as const;
@@ -75,7 +80,7 @@ const ANTHROPIC_TTL_CHOICES = ['5m', '1h'] as const;
 // Which of these is listed for a given executor is ADVISOR_COMPATIBILITY's
 // call (core/proofreading.ts); an unlisted pick saves with a warning, and
 // client.py logs the same warning and lets the API decide.
-const ADVISOR_MODEL_CHOICES = ['claude-opus-4-8', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-opus-5-5', 'claude-fable-5-1'] as const;
+const ADVISOR_MODEL_CHOICES = ['claude-opus-4-8', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-opus-5-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-haiku-5-5'] as const;
 const ADVISOR_MODEL_LABELS = [
   'Claude Opus 4.8 — plaintext, Sonnet 5 executor only',
   'Claude Sonnet 5 — plaintext, same-tier peer',
@@ -83,6 +88,8 @@ const ADVISOR_MODEL_LABELS = [
   'Claude Opus 5 — encrypted result',
   'Claude Opus 5.5 — live-confirmed on Opus 5.5; listed for Sonnet 5/5.5, Opus 5',
   'Claude Fable 5.1 — encrypted, Anthropic’s own pick for max quality lift',
+  'Claude Fable 5.2 — encrypted, valid for every executor; the only pick for a Fable 5.2 executor',
+  'Claude Haiku 5.5 — self-pairing for a Haiku 5.5 executor only',
 ] as const;
 const PREP_PROVIDER_CHOICES = ['deepseek', 'openai'] as const;
 const PREP_PROVIDER_LABELS = ['DeepSeek — cached multi-turn (unified / parallel recovery)', 'OpenAI — Responses / Batch'] as const;
@@ -124,7 +131,6 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     description: 'The client only speaks the Anthropic SDK request format — leave this on Anthropic.' },
   { path: 'prep.api_key_env', menu: 'Prep', section: 'Context Build', label: 'API Key Variable', kind: 'text', description: 'Environment variable holding the DeepSeek API key for prep calls.' },
   { path: 'prep.prompt', menu: 'Prep', section: 'Context Build', label: 'Prompt File', kind: 'text', description: "Prep prompt XML that fills the Librarian's barebone context.xml." },
-  { path: 'prep.thinking_budget', menu: 'Prep', section: 'Context Build', label: 'Thinking Budget', kind: 'integer', min: 0, description: 'Reasoning token budget for the prep call.' },
   { path: 'prep.max_output_tokens', menu: 'Prep', section: 'Context Build', label: 'Maximum Output Tokens', kind: 'integer', min: 1, description: "Output ceiling for the prep call's structured XML response." },
   { path: 'prep.http_timeout_seconds', menu: 'Prep', section: 'Context Build', label: 'Request Timeout', kind: 'integer', min: 1, description: 'HTTP timeout for the single prep API call, in seconds.' },
   { path: 'prep.bible_dir', menu: 'Prep', section: 'Context Build', label: 'Series Bible Directory', kind: 'text', description: 'Cross-volume series bibles live here; sequels load prior term_lock/voice data from here.' },
@@ -151,7 +157,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
   { path: 'translation.thinking_log.output_dir', menu: 'Translation', section: 'Thinking Log', label: 'Output Directory', kind: 'text',
     description: "Subdirectory (under the volume's work dir) where thinking logs are written." },
   { path: 'translation.deepseek.model', menu: 'Translation', section: 'DeepSeek — Model & Connection', label: 'Model', kind: 'enum', choices: MODEL_CHOICES, choiceLabels: MODEL_LABELS,
-    description: 'Phase 2 translation model. Flash is ~3x cheaper throughput; Pro is the production quality tier.' },
+    description: 'Phase 2 translation model. Flash (V4.1-1017) is ~3-4x cheaper than Pro; Pro is the production quality tier. Peak hours bill 2x.' },
   { path: 'translation.deepseek.endpoint', menu: 'Translation', section: 'DeepSeek — Model & Connection', label: 'Endpoint', kind: 'enum', choices: ENDPOINT_CHOICES, choiceLabels: ENDPOINT_LABELS,
     description: 'Same Anthropic-vs-OpenAI route choice as Prep, scoped to translation. The client only builds Anthropic-format requests.' },
   { path: 'translation.deepseek.api_key_env', menu: 'Translation', section: 'DeepSeek — Model & Connection', label: 'API Key Variable', kind: 'text', description: 'Environment variable holding the API key for translation calls.' },
@@ -162,11 +168,17 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
   { path: 'translation.deepseek.generation.top_p', menu: 'Translation', section: 'DeepSeek — Generation', label: 'Sampling Nucleus (top_p)', kind: 'float', min: 0, max: 1,
     description: 'Nucleus sampling; higher = more creative. Temperature is omitted automatically when thinking is enabled — top_p still applies.' },
   { path: 'translation.deepseek.thinking.enabled', menu: 'Translation', section: 'DeepSeek — Thinking', label: 'Status', kind: 'boolean',
-    description: "Master toggle for DeepSeek's chain-of-thought. When off, the budget and effort fields below are skipped entirely." },
-  { path: 'translation.deepseek.thinking.budget_tokens', menu: 'Translation', section: 'DeepSeek — Thinking', label: 'Thinking Token Budget', kind: 'integer', min: 0,
-    description: 'Reasoning token budget per turn. 48K is production; lower it for cheaper COLD-band chapters.' },
+    description: "Master toggle for DeepSeek's chain-of-thought, sent as thinking.type. DeepSeek thinks by default, so off is sent explicitly. There is no token budget — DeepSeek ignores budget_tokens." },
   { path: 'translation.deepseek.thinking.effort', menu: 'Translation', section: 'DeepSeek — Thinking', label: 'Effort', kind: 'enum', choices: EFFORT_CHOICES,
-    description: 'Anthropic-format effort level. DeepSeek has no native effort routing — actual per-chapter intensity comes from DRDI, not this.' },
+    description: 'output_config.effort — the only reasoning-depth control DeepSeek honors. Sent only while thinking is on.' },
+  { path: 'translation.deepseek.web_search.enabled', menu: 'Translation', section: 'DeepSeek — Web Search', label: 'Status', kind: 'boolean',
+    description: 'Search & Fetch fact-check tool (DeepSeek-V4.1-Flash-1017 era), run server-side on the /anthropic endpoint. $0.75 per 1,000 successful searches. When on, the tool is declared on every chapter so the cached prefix stays stable; Require Chapter Signal only switches tool_choice.' },
+  { path: 'translation.deepseek.web_search.type', menu: 'Translation', section: 'DeepSeek — Web Search', label: 'Tool Version', kind: 'text',
+    description: 'web_search_20250305 is the only server-tool type DeepSeek documents.' },
+  { path: 'translation.deepseek.web_search.max_uses', menu: 'Translation', section: 'DeepSeek — Web Search', label: 'Maximum Searches Per Request', kind: 'integer', min: 1,
+    description: 'Per-request search cap. Attempts past it are rejected server-side (and not billed).' },
+  { path: 'translation.deepseek.web_search.require_signal', menu: 'Translation', section: 'DeepSeek — Web Search', label: 'Require Chapter Signal', kind: 'boolean',
+    description: 'Same chapter-risk gate as the Anthropic route (shared chapter_qualifies_for_tools). Off = search allowed on every chapter.' },
   { path: 'translation.deepseek.caching.enabled', menu: 'Translation', section: 'DeepSeek — Caching', label: 'Status', kind: 'boolean',
     description: "DeepSeek's automatic longest-stable-prefix caching. No cache_control markers needed — the system prompt + context.xml form the stable prefix." },
   { path: 'translation.deepseek.caching.cache_monitor.enabled', menu: 'Translation', section: 'DeepSeek — Caching — Cache Monitor', label: 'Status', kind: 'boolean',
@@ -350,7 +362,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     description: 'Inject only active-character voice fingerprints into the current translation turn.' },
 
   { path: 'translation.anthropic.model', menu: 'Translation', section: 'Anthropic — Model & Connection', label: 'Model', kind: 'enum', choices: ANTHROPIC_MODEL_CHOICES, choiceLabels: ANTHROPIC_MODEL_LABELS,
-    description: 'Claude-5 family model. Scoped to claude-opus-5-5 (default)/sonnet-5-5/sonnet-5/opus-5/fable-5-1 — all five share one adaptive-thinking, 1M-context, 128K-output capability profile. Sonnet 5.5 turns thinking off via between_tools rather than "disabled", and always returns advisor advice encrypted.' },
+    description: 'Claude-5 family model. Scoped to claude-opus-5-5 (default)/sonnet-5-5/sonnet-5/opus-5/fable-5-1/fable-5-2/haiku-5-5 — all seven share one adaptive-thinking, 1M-context, 128K-output capability profile. Sonnet 5.5 turns thinking off via between_tools rather than "disabled", and always returns advisor advice encrypted. Fable 5.2 accepts only a Fable 5.2 / Mythos 5.2 advisor. Haiku 5.5 bills prompts over 100K tokens (cache included) at 5x.' },
   { path: 'translation.anthropic.endpoint', menu: 'Translation', section: 'Anthropic — Model & Connection', label: 'Endpoint', kind: 'text',
     description: 'Anthropic Messages API base URL.' },
   { path: 'translation.anthropic.api_key_env', menu: 'Translation', section: 'Anthropic — Model & Connection', label: 'API Key Variable', kind: 'text',
@@ -364,11 +376,11 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
   { path: 'translation.anthropic.generation.max_output_tokens', menu: 'Translation', section: 'Anthropic — Generation', label: 'Maximum Output Tokens', kind: 'integer', min: 1,
     description: '128K is the shared output ceiling across all four supported models, and thinking counts toward it even when not returned. temperature/top_p/top_k are never sent — non-default values are a hard 400 on every model this route supports.' },
   { path: 'translation.anthropic.thinking.enabled', menu: 'Translation', section: 'Anthropic — Thinking', label: 'Status', kind: 'boolean',
-    description: 'Master toggle for adaptive thinking. claude-fable-5-1 and claude-opus-5-5 reject thinking:{type:"disabled"} outright (thinking is always on), so the client keeps it on for those models regardless of this setting — lower Effort instead.' },
+    description: 'Master toggle for adaptive thinking. claude-fable-5-1, claude-fable-5-2 and claude-opus-5-5 reject thinking:{type:"disabled"} outright (thinking is always on), so the client keeps it on for those models regardless of this setting — lower Effort instead.' },
   { path: 'translation.anthropic.thinking.display', menu: 'Translation', section: 'Anthropic — Thinking', label: 'Thinking Display', kind: 'enum', choices: ANTHROPIC_DISPLAY_CHOICES,
     description: 'Summarized returns readable thinking text into THINKING/*.md logs; omitted returns an empty thinking field for faster time-to-first-text-token. Billed identically either way.' },
   { path: 'translation.anthropic.thinking.effort', menu: 'Translation', section: 'Anthropic — Thinking', label: 'Effort', kind: 'enum', choices: ANTHROPIC_EFFORT_CHOICES,
-    description: 'output_config.effort — steers adaptive-thinking depth and overall response thoroughness. Always sent explicitly. The API default is high, except medium on claude-opus-5-5 — which also thinks more per turn than Opus 5 at the same level.' },
+    description: 'output_config.effort — steers adaptive-thinking depth and overall response thoroughness. Always sent explicitly. The API default is high, except medium on claude-opus-5-5 and claude-haiku-5-5 — Opus 5.5 also thinks more per turn than Opus 5 at the same level.' },
   { path: 'translation.anthropic.caching.enabled', menu: 'Translation', section: 'Anthropic — Caching', label: 'Status', kind: 'boolean',
     description: 'Place an ephemeral cache_control breakpoint on the system prompt.' },
   { path: 'translation.anthropic.caching.ttl', menu: 'Translation', section: 'Anthropic — Caching', label: 'Cache TTL', kind: 'enum', choices: ANTHROPIC_TTL_CHOICES,
@@ -476,22 +488,22 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
     description: 'Context-window fraction at which older chapters fold into a summary and the chain rebases.' },
   // Argon-only sections. Visibility is gated per provider, not per model, so
   // each description says outright that it is inert elsewhere.
-  { path: 'translation.gemini.long_context.enabled', menu: 'Translation', section: 'Gemini — Long Context (4 Argon only)', label: 'Status', kind: 'boolean',
-    description: 'Budget the ledger against one window SHARED by input, thinking and output (window minus the output reservation). Inert on every model except gemini-4-argon.' },
-  { path: 'translation.gemini.long_context.context_window', menu: 'Translation', section: 'Gemini — Long Context (4 Argon only)', label: 'Context Window', kind: 'integer', min: 1, max: 1048576,
+  { path: 'translation.gemini.long_context.enabled', menu: 'Translation', section: 'Gemini — Long Context (4 Argon / 4 Carbon)', label: 'Status', kind: 'boolean',
+    description: 'Budget the ledger against one window SHARED by input, thinking and output (window minus the output reservation). Inert on every model except gemini-4-argon and gemini-4-carbon.' },
+  { path: 'translation.gemini.long_context.context_window', menu: 'Translation', section: 'Gemini — Long Context (4 Argon / 4 Carbon)', label: 'Context Window', kind: 'integer', min: 1, max: 1048576,
     description: 'Shared window in tokens; Gemini 4 Argon’s documented limit is 1,048,576. Overrides conversation context window on Argon.' },
-  { path: 'translation.gemini.long_decode.enabled', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Status', kind: 'boolean',
-    description: 'Send background interactions whose output may exceed 65,536 tokens (a foreground request above 64K is a 400). Inert on every model except gemini-4-argon.' },
-  { path: 'translation.gemini.long_decode.max_output_tokens', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Maximum Output Tokens', kind: 'integer', min: 65537, max: 1048576,
+  { path: 'translation.gemini.long_decode.enabled', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon / 4 Carbon)', label: 'Status', kind: 'boolean',
+    description: 'Send background interactions whose output may exceed 65,536 tokens (a foreground request above 64K is a 400). Inert on every model except gemini-4-argon and gemini-4-carbon.' },
+  { path: 'translation.gemini.long_decode.max_output_tokens', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon / 4 Carbon)', label: 'Maximum Output Tokens', kind: 'integer', min: 65537, max: 1048576,
     description: 'Must exceed 65,536 or Long Decode stays off; clamped per request to the window minus input. Every token bills at the output rate and the model ignores length targets — keep it well short of the 1,048,576 ceiling.' },
-  { path: 'translation.gemini.long_decode.poll_seconds', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Poll Interval (seconds)', kind: 'integer', min: 1,
+  { path: 'translation.gemini.long_decode.poll_seconds', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon / 4 Carbon)', label: 'Poll Interval (seconds)', kind: 'integer', min: 1,
     description: 'Interval between interactions.get polls of a background decode.' },
-  { path: 'translation.gemini.long_decode.max_wait_hours', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Maximum Wait (hours)', kind: 'float', min: 0,
+  { path: 'translation.gemini.long_decode.max_wait_hours', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon / 4 Carbon)', label: 'Maximum Wait (hours)', kind: 'float', min: 0,
     description: 'Give up on a background decode after this long (config.yaml notes background interactions run up to 24h).' },
-  { path: 'translation.gemini.long_decode.max_consecutive_poll_failures', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon only)', label: 'Maximum Poll Failures', kind: 'integer', min: 1,
+  { path: 'translation.gemini.long_decode.max_consecutive_poll_failures', menu: 'Translation', section: 'Gemini — Long Decode (4 Argon / 4 Carbon)', label: 'Maximum Poll Failures', kind: 'integer', min: 1,
     description: 'Consecutive failed polls tolerated before the decode is abandoned.' },
   { path: 'translation.gemini.caching.enabled', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Status', kind: 'boolean',
-    description: 'Put each batch wave’s shared prefix in one CachedContent when it pays. Sync uses implicit caching. Inert on gemini-4-argon: explicit caching is unsupported, and Argon caches implicitly on shared prefixes of 6,144+ tokens (durable caching on by default per Google’s Gemini Enterprise Argon guide; not configurable on either API).' },
+    description: 'Put each batch wave’s shared prefix in one CachedContent when it pays. Sync uses implicit caching. Inert on gemini-4-argon and gemini-4-carbon: explicit caching is unsupported, and Argon caches implicitly on shared prefixes of 6,144+ tokens (durable caching on by default per Google’s Gemini Enterprise Argon guide; not configurable on either API).' },
   { path: 'translation.gemini.caching.mode', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Cache Mode', kind: 'enum', choices: GEMINI_CACHE_MODE_CHOICES,
     description: 'auto creates a cache only when estimated saving beats hourly storage cost by the break-even margin.' },
   { path: 'translation.gemini.caching.ttl_seconds', menu: 'Translation', section: 'Gemini — Explicit Caching (Batch)', label: 'Cache TTL (seconds)', kind: 'integer', min: 300,
@@ -511,10 +523,24 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
   { path: 'translation.anthropic.optimizations.voice_block', menu: 'Translation', section: 'Anthropic — Optimizations', label: 'Voice Block', kind: 'boolean',
     description: 'Inject only active-character voice fingerprints into the current translation turn.' },
 
+// ─── Retry Model ────────────────────────────────────────────────────────────────
+  { path: 'translation.retry_model.provider', menu: 'Retry Model', section: 'Retry Model', label: 'Provider', kind: 'enum', choices: ['deepseek'], choiceLabels: ['DeepSeek'],
+    description: 'Dedicated provider for Workflows → Retry Refused Chapters; independent of the normal translation provider.' },
+  { path: 'translation.retry_model.model', menu: 'Retry Model', section: 'Retry Model', label: 'Model', kind: 'enum', choices: MODEL_CHOICES, choiceLabels: MODEL_LABELS,
+    description: 'DeepSeek model used only for explicit refused-chapter retries.' },
+  { path: 'translation.retry_model.thinking.enabled', menu: 'Retry Model', section: 'Retry Model', label: 'Thinking', kind: 'boolean',
+    description: 'Enable reasoning for the dedicated retry model.' },
+  { path: 'translation.retry_model.thinking.effort', menu: 'Retry Model', section: 'Retry Model', label: 'Thinking Effort', kind: 'enum', choices: EFFORT_CHOICES,
+    description: 'Reasoning effort for refused-chapter retries, independent of the main DeepSeek effort.' },
+
 // ─── Builder ─────────────────────────────────────────────────────────────────────
   { path: 'builder.device_profile', menu: 'Builder', section: 'Device Profile', label: 'Target Device', kind: 'enum',
     choices: DEVICE_PROFILE_CHOICES, choiceLabels: DEVICE_PROFILE_LABELS,
     description: 'Default build target; overridable per run from the Build form. The XTEINK profiles fit art to the panel, convert it to grayscale and force baseline JPEG (progressive does not decode on those devices), and ship a stylesheet limited to the nine CSS properties the firmware implements.' },
+
+  { path: 'builder.refused_chapter_policy', menu: 'Builder', section: 'Refused Chapters', label: 'Refused Chapter Policy', kind: 'enum',
+    choices: ['skip', 'placeholder'], choiceLabels: ['Skip — leave it out of the book and TOC', 'Placeholder — keep its place with a "not translated" page'],
+    description: 'What the build does with a chapter the model refused in prose. The refusal text is never packaged and the builder never falls back to the JP source. Retry from Workflows → Retry Refused Chapters.' },
 
   { path: 'builder.fonts.enabled', menu: 'Builder', section: 'Fonts', label: 'Status', kind: 'boolean', description: 'Nominally embeds CJK-coverage fonts. Currently inert: the font list in src/builder/config.py names four files that are not in this repository, and nothing calls the embedder.' },
   { path: 'builder.images.max_width_px', menu: 'Builder', section: 'Images', label: 'Maximum Width (px)', kind: 'integer', min: 1, description: 'Width ceiling for cover/kuchie/illustration art. Read by the Standard profile only — the XTEINK profiles derive their box from the panel instead.' },
@@ -545,7 +571,6 @@ export const CONFIG_FIELDS: readonly ConfigFieldSpec[] = [
   { path: 'mcp_harness.persona.enabled', menu: 'MCP', section: 'Persona', label: 'Status', kind: 'boolean', description: 'Whether the persona file is actually prepended — the one knob here meant to be casually toggled.' },
   { path: 'mcp_harness.subagents.prep.enabled', menu: 'MCP', section: 'Subagents — Prep', label: 'Status', kind: 'boolean', description: "Whether the MCP harness's prep subagent is active." },
   { path: 'mcp_harness.subagents.prep.model', menu: 'MCP', section: 'Subagents — Prep', label: 'Model', kind: 'enum', choices: MODEL_CHOICES, choiceLabels: MODEL_LABELS, description: "Model used by the MCP harness's prep subagent." },
-  { path: 'mcp_harness.subagents.prep.thinking_budget', menu: 'MCP', section: 'Subagents — Prep', label: 'Thinking Budget', kind: 'integer', min: 0, description: "Reasoning token budget for the MCP harness's prep subagent." },
   { path: 'mcp_harness.subagents.prep.effort', menu: 'MCP', section: 'Subagents — Prep', label: 'Effort', kind: 'enum', choices: EFFORT_CHOICES, description: "Effort level for the MCP harness's prep subagent." },
   { path: 'mcp_harness.subagents.prep.max_output_tokens', menu: 'MCP', section: 'Subagents — Prep', label: 'Maximum Output Tokens', kind: 'integer', min: 1, description: "Output ceiling for the MCP harness's prep subagent." },
   { path: 'mcp_harness.subagents.translator.harness_managed', menu: 'MCP', section: 'Subagents — Translator', label: 'Harness Managed', kind: 'boolean',

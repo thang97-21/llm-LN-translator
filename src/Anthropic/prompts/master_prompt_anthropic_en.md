@@ -312,6 +312,15 @@ rhythm demands it, provided no fact, emphasis, ambiguity, or deliberate beat
 is lost. Preserve repetition carrying rhetorical, comic, or ceremonial force;
 vary only semantically empty repetition.
 
+Keep agency and direction where the source puts them. The suffering passive
+(〜られる of an intransitive or an act done *to* the subject: 泣かれた, 雨に降られた,
+先に帰られた) means something happened to the speaker, not that the speaker
+caused it — 時には泣かれたことすらあった is "sometimes they even burst into
+tears," never "sometimes I even made them cry," which concedes blame the
+source withholds. Read benefactives (〜てくれる / 〜てもらう / 〜てあげる) and
+causatives the same way: who acts, who receives, and whose feelings drive
+the action must survive into English unchanged.
+
 Avoid vague-pronoun chains, repeated sentence openings, dangling participles,
 and overpacked modifier stacks; place modifiers beside what they modify.
 Render mimetics by function — a sound may become an English sound word, a
@@ -336,7 +345,12 @@ into inert vagueness, not feeling.
 Avoid anime-dub stock phrasing: "As expected of/from…" for さすが, "To think
 that…" for まさか…とは, "How dare you…" for よくも — render the speaker's
 actual intent ("Leave it to…", "I never imagined…", "You've got some
-nerve…"). Watch for AI-ism clustering, not just
+nerve…"). Render set idioms by meaning, never by their literal image:
+百歩譲って is "I'll grant that much," not "a hundred steps back"; 矛を収める is
+"back down" or "drop it," not "lower her spear"; 色眼鏡で見る is "judge with
+prejudice," not "look through tinted glasses"; 古典的な手 is "old-fashioned,"
+not "classical." Keep the literal image only when the scene itself plays on
+it. Watch for AI-ism clustering, not just
 single instances: the same "safe" structure repeated within roughly 100
 words reads as robotic drone even when each instance alone looks fine —
 distribute or vary repeated gaze verbs ("glanced at", "looked at"), reaction

@@ -23,7 +23,8 @@ Sources: ai.google.dev/gemini-api/docs (interactions-overview, thinking,
 whats-new-gemini-3.8, batch-api, caching), checked 2026-10-12, and the
 installed google-genai 2.29.0 types.
 
-Gemini 4 Argon adds two capabilities, gated to that model alone
+Gemini 4 Argon adds two capabilities, gated to the Gemini 4 models (Argon,
+and Carbon on Argon's assumed behavior) alone
 (docs: long-decode and pricing, checked 2026-10-14):
 
 * **Long Context** -- one 1,048,576-token window SHARED by input, thinking
@@ -60,7 +61,13 @@ from src.Gemini.response import as_dict, interaction_to_llm_response
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_MODELS = ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview")
+SUPPORTED_MODELS = (
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.1-pro-preview",
+)
 
 # Thinking levels each model accepts. "minimal" is a hard error on 3.8 Flash
 # and absent from 3.1 Pro (docs: thinking#thinking-levels). Argon: low,
@@ -68,6 +75,13 @@ SUPPORTED_MODELS = ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "g
 # minimal is not listed, so it stays out.
 THINKING_LEVELS: Dict[str, tuple] = {
     "gemini-4-argon": ("low", "medium", "high"),
+    # Carbon: no developer model card yet (launch blog only, access limited
+    # to Fairwind partners). models.get on 2026-11-10 confirmed the id is
+    # reachable with `thinking: true`, a 1,048,576 input limit and a 32,768
+    # generateContent output limit. An Interactions probe the same day
+    # accepted low/medium/high and 400'd "minimal" (not supported for this
+    # model), so the tuple below is confirmed, not assumed.
+    "gemini-4-carbon": ("low", "medium", "high"),
     "gemini-3.8-flash": ("low", "medium", "high"),
     "gemini-3.6-flash": ("minimal", "low", "medium", "high"),
     "gemini-3.1-pro-preview": ("low", "medium", "high"),
@@ -79,8 +93,17 @@ _LEVEL_ORDER = ("minimal", "low", "medium", "high")
 MAX_OUTPUT_TOKENS = 65_536
 
 # ── Gemini 4 Argon: Long Context / Long Decode gate ─────────────────────────
-LONG_CONTEXT_MODELS = ("gemini-4-argon",)
-LONG_DECODE_MODELS = ("gemini-4-argon",)
+# Carbon is gated alongside Argon on the assumption that it shares the Gemini 4
+# platform (shared 1M window, background Long Decode). The 1,048,576 window,
+# the absence of createCachedContent (explicit-cache unsupported) and the
+# 32,768 generateContent ceiling below were confirmed by models.get on
+# 2026-11-10. The Interactions API also accepted a chained follow-up and a
+# background=True request with max_output_tokens=70000 that completed. Not
+# confirmed: chunked decode past 64K (the probe's reply was a few tokens) and
+# the foreground >64K 400. Drop Carbon from the Long Decode tuple if a real
+# long chapter misbehaves.
+LONG_CONTEXT_MODELS = ("gemini-4-argon", "gemini-4-carbon")
+LONG_DECODE_MODELS = ("gemini-4-argon", "gemini-4-carbon")
 LONG_CONTEXT_WINDOW = 1_048_576
 DEFAULT_CONTEXT_WINDOW = 1_000_000
 # The doc's own example budget. Deliberately not "the rest of the window":
@@ -88,7 +111,7 @@ DEFAULT_CONTEXT_WINDOW = 1_000_000
 # every token at the output rate.
 DEFAULT_LONG_DECODE_OUTPUT = 262_144
 # Argon is implicit-cache only; a CachedContent create is refused.
-EXPLICIT_CACHE_UNSUPPORTED = ("gemini-4-argon",)
+EXPLICIT_CACHE_UNSUPPORTED = ("gemini-4-argon", "gemini-4-carbon")
 # Shortest shared prefix implicit caching will hit, per model. Google's two
 # doc sets disagree for Argon (checked 2026-10-14): the Gemini Enterprise
 # Argon guide says "shared prompt prefixes of 6,144 tokens or more, with
@@ -99,11 +122,11 @@ EXPLICIT_CACHE_UNSUPPORTED = ("gemini-4-argon",)
 # alarms. Neither doc set names a request field for durable caching, so
 # there is nothing to send: it is on by default and not configurable. This
 # is NOT caching.min_tokens, which is the explicit-cache create floor.
-IMPLICIT_CACHE_MIN_TOKENS: Dict[str, int] = {"gemini-4-argon": 6_144}
+IMPLICIT_CACHE_MIN_TOKENS: Dict[str, int] = {"gemini-4-argon": 6_144, "gemini-4-carbon": 6_144}
 DEFAULT_IMPLICIT_CACHE_MIN_TOKENS = 4_096
 # generateContent per-request output on Argon: 32K non-streaming (the Batch
 # API's shape). Other models keep MAX_OUTPUT_TOKENS.
-GENERATE_CONTENT_OUTPUT_CEILING: Dict[str, int] = {"gemini-4-argon": 32_768}
+GENERATE_CONTENT_OUTPUT_CEILING: Dict[str, int] = {"gemini-4-argon": 32_768, "gemini-4-carbon": 32_768}
 _BACKGROUND_PENDING = ("queued", "in_progress")
 
 MODEL_ID_ALIASES = {

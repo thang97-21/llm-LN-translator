@@ -78,6 +78,19 @@ DEEPSEEK_PRICING_SOURCE = str(_DEEPSEEK_PRICING_DOCUMENT["source"])
 DEEPSEEK_PEAK_UTC_WINDOWS = tuple(
     (int(window[0]), int(window[1])) for window in _DEEPSEEK_PRICING_DOCUMENT["peak_utc_windows"]
 )
+# ISO weekdays (Mon=1) on which the windows above apply. DeepSeek's peak is
+# weekday-only; without this gate every Saturday run is ledgered at 2x.
+DEEPSEEK_PEAK_ISO_WEEKDAYS = frozenset(
+    int(day) for day in _DEEPSEEK_PRICING_DOCUMENT.get("peak_iso_weekdays", range(1, 8))
+)
+# Retired wire names DeepSeek still accepts but serves (and bills) as another model.
+DEEPSEEK_MODEL_ALIASES: Dict[str, str] = {
+    str(alias): str(target) for alias, target in _DEEPSEEK_PRICING_DOCUMENT.get("model_aliases", {}).items()
+}
+# Search & Fetch are billed per successful request, not per token, and carry
+# no peak/off-peak split -- a flat rate beside the token tariff, not inside it.
+_DEEPSEEK_TOOL_PRICING = _DEEPSEEK_PRICING_DOCUMENT.get("tool_pricing", {}) or {}
+DEEPSEEK_WEB_SEARCH_USD_PER_1K = float(_DEEPSEEK_TOOL_PRICING.get("search", 0.75))
 DEEPSEEK_PRICING_PER_MTOK: Dict[str, Dict[str, Dict[str, float]]] = {
     str(model): {
         str(period): {str(metric): float(rate) for metric, rate in rates.items()}
@@ -143,6 +156,13 @@ PRICING_PER_MTOK: Dict[str, Dict[str, float]] = {
     # (deriving it would double every cached token on the default route).
     # Writes follow the standard 1.25x / 2x rule: $5 at 5m, $8 at 1h.
     "claude-opus-5-5":  {"cache_hit": 0.20, "cache_miss": 4.00, "cache_write": 5.00,  "cache_write_1h": 8.00,  "output": 20.00},
+    # claude-fable-5-2 verified 2026-11-10 against the pricing page: cache
+    # reads are 0.025x input ($0.20), the Fable-line rate, not 0.1x.
+    "claude-fable-5-2": {"cache_hit": 0.20, "cache_miss": 8.00, "cache_write": 10.00, "cache_write_1h": 16.00, "output": 40.00},
+    # claude-haiku-5-5, prompts up to 100,000 tokens (verified 2026-11-10).
+    # The over-100K card is _HAIKU_5_5_LONG_PROMPT_RATES, chosen per request
+    # in _rates_for_model.
+    "claude-haiku-5-5": {"cache_hit": 0.01, "cache_miss": 0.10, "cache_write": 0.125, "cache_write_1h": 0.20, "output": 0.50},
     # Proofreading Mode's plaintext-advisor default. Verified 2026-09-14
     # against platform.claude.com/docs/en/about-claude/pricing: byte-identical
     # to claude-opus-5's row above. Before this entry existed, an advisor
@@ -167,6 +187,11 @@ PRICING_PER_MTOK: Dict[str, Dict[str, float]] = {
     # implicit caching only -- explicit caching is not supported, so no
     # storage column is billed. Batch/Flex are exactly half on every column.
     "gemini-4-argon":         {"cache_hit": 0.20, "cache_miss": 4.00, "cache_write": 0.0, "output": 20.00, "cache_storage_hr": 0.0},
+    # Gemini 4 Carbon, per Google's launch post (checked 2026-11-10): same
+    # introductory price as Argon ($2 / $10, cached input 95% off), then
+    # $4 / $20. The post gives no end date for Carbon's intro period, so
+    # Argon's is reused -- UNVERIFIED. Revisit when the pricing page lists it.
+    "gemini-4-carbon":        {"cache_hit": 0.20, "cache_miss": 4.00, "cache_write": 0.0, "output": 20.00, "cache_storage_hr": 0.0},
 }
 
 # Gemini 3.8 / 3.6 Flash introductory pricing, "through December 31, 2026";
@@ -188,6 +213,17 @@ _GEMINI_PRO_LONG_CONTEXT_RATES = {
     "cache_hit": 0.40, "cache_miss": 4.00, "cache_write": 0.0, "output": 18.00, "cache_storage_hr": 4.50,
 }
 
+# Claude Haiku 5.5 bills a prompt over 100,000 tokens at 5x on every column,
+# on the WHOLE request. Unlike Gemini Pro's threshold, the prompt length here
+# "counts all of its input tokens, including cache reads and cache writes"
+# (platform.claude.com/docs/en/about-claude/pricing#long-context-pricing,
+# fetched 2026-11-10) -- so a 90K cached prefix plus a 15K chapter is a
+# long-prompt request even though input_tokens alone reads 15K.
+_HAIKU_5_5_LONG_PROMPT_THRESHOLD = 100_000
+_HAIKU_5_5_LONG_PROMPT_RATES = {
+    "cache_hit": 0.05, "cache_miss": 0.50, "cache_write": 0.625, "cache_write_1h": 1.00, "output": 2.50,
+}
+
 # Message Batches API discount. "50% cost reduction on all token usage"
 # (Anthropic's batch-processing docs; the Fable 5.1 model page states it as
 # "50% discount on input and output"). Applied to all four rate columns.
@@ -205,7 +241,8 @@ _BATCH_DISCOUNT = 0.5
 # so the conservative fallback below is derived from the table rather than
 # from a hand-picked row that can silently stop being the priciest one.
 _ANTHROPIC_MODELS = (
-    "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5-1"
+    "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5-1",
+    "claude-fable-5-2", "claude-haiku-5-5",
 )
 
 _QWEN_EXPLICIT_CACHE_READ_PER_MTOK = {
@@ -216,7 +253,16 @@ _QWEN_EXPLICIT_CACHE_READ_PER_MTOK = {
 }
 
 
-def deepseek_pricing_status(now: Optional[datetime] = None) -> Dict[str, Any]:
+def deepseek_pricing_model(model_name: str) -> str:
+    """Map any DeepSeek wire name (current, legacy, or dated) to its tariff row."""
+    name = (model_name or "").strip().lower()
+    name = DEEPSEEK_MODEL_ALIASES.get(name, name)
+    if name in DEEPSEEK_PRICING_PER_MTOK:
+        return name
+    return "deepseek-flash" if "flash" in name else "deepseek-v4-pro"
+
+
+def deepseek_pricing_status(now: Optional[datetime] = None, model_name: str = "deepseek-v4-pro") -> Dict[str, Any]:
     """Return the current DeepSeek tariff using the host computer's local clock.
 
     DeepSeek publishes its schedule in UTC. ``datetime.now().astimezone()``
@@ -230,7 +276,11 @@ def deepseek_pricing_status(now: Optional[datetime] = None) -> Dict[str, Any]:
         local_now = local_now.astimezone()
     utc_now = local_now.astimezone(timezone.utc)
     has_peak_windows = bool(DEEPSEEK_PEAK_UTC_WINDOWS)
-    is_peak = has_peak_windows and any(start <= utc_now.hour < end for start, end in DEEPSEEK_PEAK_UTC_WINDOWS)
+    is_peak = (
+        has_peak_windows
+        and utc_now.isoweekday() in DEEPSEEK_PEAK_ISO_WEEKDAYS
+        and any(start <= utc_now.hour < end for start, end in DEEPSEEK_PEAK_UTC_WINDOWS)
+    )
     period = "peak" if is_peak else "off_peak"
     return {
         "period": period,
@@ -239,7 +289,8 @@ def deepseek_pricing_status(now: Optional[datetime] = None) -> Dict[str, Any]:
         "local_timezone": local_now.tzname() or "local time",
         "utc_time": utc_now.isoformat(timespec="minutes"),
         "peak_utc_windows": DEEPSEEK_PEAK_UTC_WINDOWS,
-        "rates_per_mtok": DEEPSEEK_PRICING_PER_MTOK["deepseek-v4-pro"][period],
+        "peak_iso_weekdays": tuple(sorted(DEEPSEEK_PEAK_ISO_WEEKDAYS)),
+        "rates_per_mtok": DEEPSEEK_PRICING_PER_MTOK[deepseek_pricing_model(model_name)][period],
         "rates_by_model_per_mtok": {
             model: periods[period] for model, periods in DEEPSEEK_PRICING_PER_MTOK.items()
         },
@@ -292,15 +343,16 @@ def _rates_for_model(
             if int(input_tokens) > _GEMINI_PRO_LONG_CONTEXT_THRESHOLD:
                 return _GEMINI_PRO_LONG_CONTEXT_RATES
             return PRICING_PER_MTOK["gemini-3.1-pro-preview"]
-        if name.startswith("gemini-4-argon"):
-            # Routed before the Flash fallback below, which would bill Argon
-            # at roughly a third of its real price.
+        if name.startswith(("gemini-4-argon", "gemini-4-carbon")):
+            # Routed before the Flash fallback below, which would bill Gemini 4
+            # at roughly a third of its real price. Carbon shares Argon's intro
+            # window and rates (UNVERIFIED for Carbon; see its table row).
             at = pricing_at or datetime.now(timezone.utc)
             if at.tzinfo is None:
                 at = at.replace(tzinfo=timezone.utc)
             if at.astimezone(timezone.utc) < _GEMINI_ARGON_INTRO_END:
                 return _GEMINI_ARGON_INTRO_RATES
-            return PRICING_PER_MTOK["gemini-4-argon"]
+            return PRICING_PER_MTOK["gemini-4-carbon" if name.startswith("gemini-4-carbon") else "gemini-4-argon"]
         model = "gemini-3.6-flash" if name.startswith("gemini-3.6-flash") else "gemini-3.8-flash"
         # An unrecognized gemini-* id falls to 3.8 Flash's rates -- the
         # route's default model, and no cheaper than any Flash tier listed.
@@ -327,6 +379,12 @@ def _rates_for_model(
         if str(cache_pricing_mode).lower() == "explicit":
             rates["cache_hit"] = _QWEN_EXPLICIT_CACHE_READ_PER_MTOK[model]
         return rates
+    if name.replace(".", "-") == "claude-haiku-5-5":
+        # input_tokens here is the full prompt size -- cost_breakdown_usd
+        # adds the disjoint cache counts back before calling in.
+        if int(input_tokens) > _HAIKU_5_5_LONG_PROMPT_THRESHOLD:
+            return _HAIKU_5_5_LONG_PROMPT_RATES
+        return PRICING_PER_MTOK["claude-haiku-5-5"]
     if name in PRICING_PER_MTOK:
         return PRICING_PER_MTOK[name]
     if name.startswith("claude-"):
@@ -346,8 +404,7 @@ def _rates_for_model(
             column: max(PRICING_PER_MTOK[model][column] for model in _ANTHROPIC_MODELS)
             for column in ("cache_hit", "cache_miss", "cache_write", "output")
         }
-    model = "deepseek-v4-flash" if "flash" in name else "deepseek-v4-pro"
-    return DEEPSEEK_PRICING_PER_MTOK[model][deepseek_pricing_status(pricing_at)["period"]]
+    return DEEPSEEK_PRICING_PER_MTOK[deepseek_pricing_model(name)][deepseek_pricing_status(pricing_at)["period"]]
 
 
 def cost_breakdown_usd(
@@ -397,7 +454,15 @@ def cost_breakdown_usd(
     model_name_normalized = str(model_name or "").strip().lower()
     is_deepseek = model_name_normalized.startswith("deepseek")
     rate_status = deepseek_pricing_status(pricing_at) if is_deepseek else None
-    rates = _rates_for_model(model_name, input_tokens=input_tokens, pricing_at=pricing_at, cache_pricing_mode=cache_pricing_mode)
+    # The size a long-prompt tier is judged on. For the Anthropic family the
+    # three input counts are disjoint, so the prompt is their sum; every other
+    # provider keeps passing input_tokens unchanged.
+    tier_tokens = int(input_tokens)
+    if model_name_normalized.startswith("claude-") and not cache_read_included_in_input:
+        tier_tokens += int(cache_read_tokens)
+        if not cache_creation_included_in_input:
+            tier_tokens += int(cache_creation_tokens)
+    rates = _rates_for_model(model_name, input_tokens=tier_tokens, pricing_at=pricing_at, cache_pricing_mode=cache_pricing_mode)
     if batch:
         # Gemini 3.1 Pro's Batch table lists context caching as "Same as
         # Standard", the one documented exception to the half-rate rule; and

@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Set
 from xml.etree import ElementTree as ET
 
 from src.Deepseek.common.config import WORK_DIR
+from src.Deepseek.common.refusal_guard import detect_refusal
 
 # Tries a real tokenizer for the token-sanity check; falls back to a
 # character-count heuristic. No API dependency either way — this must run
@@ -120,6 +121,7 @@ def run_qc(volume_id: str) -> Dict[str, Any]:
     truncation_flags: List[str] = []
     token_outliers: List[Dict[str, Any]] = []
     structural_flags: List[str] = []
+    refused: Dict[str, str] = {}
     en_texts: List[str] = []
 
     for jp_path in jp_files:
@@ -130,8 +132,14 @@ def run_qc(volume_id: str) -> Dict[str, Any]:
             continue
 
         en_text = en_path.read_text(encoding="utf-8")
-        en_texts.append(en_text)
         jp_text = jp_path.read_text(encoding="utf-8")
+        # A refusal occupies the slot but is not a translation: it fails the
+        # gate, and it stays out of the name-drift corpus and every ratio check.
+        refusal = detect_refusal(en_text, jp_chars=len(jp_text))
+        if refusal:
+            refused[chapter_id] = refusal
+            continue
+        en_texts.append(en_text)
 
         stripped = en_text.rstrip()
         if stripped and not _SENTENCE_END_RE.search(stripped):
@@ -157,11 +165,16 @@ def run_qc(volume_id: str) -> Dict[str, Any]:
     locked_names = _locked_names(context_xml_path)
     name_drifts = _name_drift(locked_names, "\n".join(en_texts))
 
-    passed = not (completeness_missing or truncation_flags or name_drifts)
+    passed = not (completeness_missing or truncation_flags or name_drifts or refused)
 
     recommendations: List[str] = []
     if completeness_missing:
         recommendations.append(f"Translate missing chapters: {', '.join(completeness_missing)}")
+    if refused:
+        recommendations.append(
+            f"Chapters refused by the model, not translated: {', '.join(sorted(refused))} "
+            f"— retry with: mtl retry-refused {volume_id}"
+        )
     if truncation_flags:
         recommendations.append(f"Re-check possible truncation in: {', '.join(truncation_flags)}")
     if token_outliers:
@@ -177,8 +190,9 @@ def run_qc(volume_id: str) -> Dict[str, Any]:
         "passed": passed,
         "completeness": {
             "jp_chapter_count": len(jp_files),
-            "en_chapter_count": len(jp_files) - len(completeness_missing),
+            "en_chapter_count": len(jp_files) - len(completeness_missing) - len(refused),
             "missing": completeness_missing,
+            "refused": refused,
         },
         "truncation_flags": truncation_flags,
         "token_outliers": token_outliers,

@@ -12,23 +12,32 @@ import { unquoteYamlScalar } from './configSchema.js';
 
 // Mirror of ADVISOR_COMPATIBILITY in src/Anthropic/client.py. tests/run.ts
 // parses client.py and fails if the two drift, so update both together.
+// Fable 5.2 / Mythos 5.2 are valid advisors for every executor (Fable 5.2
+// migration guide, 2026-11-10) and the ONLY ones a Fable 5.2 executor takes.
+const FABLE_5_2_ADVISORS = ['claude-fable-5-2', 'claude-mythos-5-2'] as const;
 export const ADVISOR_COMPATIBILITY: Readonly<Record<string, readonly string[]>> = {
   'claude-opus-5-5': [
-    'claude-opus-5-5', 'claude-mythos-5-1', 'claude-fable-5-1',
+    'claude-opus-5-5', 'claude-mythos-5-1', 'claude-fable-5-1', ...FABLE_5_2_ADVISORS,
   ],
   'claude-sonnet-5-5': [
     'claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-5-5',
-    'claude-fable-5', 'claude-fable-5-1', 'claude-mythos-5', 'claude-mythos-5-1',
+    'claude-fable-5', 'claude-fable-5-1', 'claude-mythos-5', 'claude-mythos-5-1', ...FABLE_5_2_ADVISORS,
   ],
   'claude-sonnet-5': [
     'claude-mythos-5-1', 'claude-fable-5-1', 'claude-mythos-5', 'claude-fable-5',
-    'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-sonnet-5', 'claude-opus-5-5',
+    'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-sonnet-5', 'claude-opus-5-5', ...FABLE_5_2_ADVISORS,
   ],
   'claude-opus-5': [
     'claude-mythos-5-1', 'claude-fable-5-1', 'claude-mythos-5', 'claude-fable-5',
-    'claude-opus-5', 'claude-opus-5-5',
+    'claude-opus-5', 'claude-opus-5-5', ...FABLE_5_2_ADVISORS,
   ],
-  'claude-fable-5-1': ['claude-mythos-5-1', 'claude-fable-5-1'],
+  'claude-fable-5-1': ['claude-mythos-5-1', 'claude-fable-5-1', ...FABLE_5_2_ADVISORS],
+  'claude-fable-5-2': [...FABLE_5_2_ADVISORS],
+  'claude-haiku-5-5': [
+    'claude-haiku-5-5', 'claude-sonnet-5', 'claude-sonnet-5-5',
+    'claude-opus-4-7', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-5',
+    'claude-fable-5', 'claude-fable-5-1', 'claude-mythos-5', 'claude-mythos-5-1', ...FABLE_5_2_ADVISORS,
+  ],
 };
 
 export const PROOFREADING_PATHS = {

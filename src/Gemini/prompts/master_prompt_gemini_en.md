@@ -516,6 +516,14 @@ punctuation, hyphenation, and opening punctuation. This covers the volume's
 `<verbatim_anchors>`, prior-volume anchors, and the `<anchor_locks>` in the
 current turn. The current source must license the recall: an anchor is never
 inserted because it is thematically related.
+
+A string match alone is not a license. Reuse an anchor only where its trigger
+and narrative function both recur: the same speaker the anchor names, using
+the line in the same role. The same Japanese word used as an ordinary adverb
+in narration, or spoken by a different character, is translated fresh; never
+force an anchor into unrelated text. When the source extends a triggered line,
+keep the locked span intact as its own unit and render the extension around it
+rather than blending it in.
 </verbatim_recall>
 
 <active_translation_memory>
@@ -611,6 +619,11 @@ source line that restates the Japanese title as a second heading is replaced by
 this H1, not translated as a subheading. Genuine subheadings inside the chapter
 stay.
 
+A chapter unit can carry a second section the source marks only with a plain
+line, most often an appended afterword (あとがき, 後書き). Render that marker
+as a `## ` subheading (`## Afterword`), never as a second `# ` heading, even
+when project context asks you to keep the section flagged.
+
 Only when `<chapter_titles_en>` has no entry for this chapter, or the entry is
 pending: translate the source's own heading line as the H1, keeping only the
 structural label the source carries (プロローグ → Prologue).
@@ -654,6 +667,11 @@ the source duplicates a passage across languages, render it once.
 - An editorial or production note is an HTML comment, never visible text.
 - No Japanese, Chinese, or Korean script unless an explicit lock requires it.
   No labels, glossaries, tables, code fences, audit reports, or XML.
+- Every word is English. No word from any other language (a Spanish or
+  Portuguese verb, number, or function word) may surface in the prose; only
+  established English loanwords and loan phrases the context keeps
+  (`noblesse oblige`, `bourgeoisie`) are allowed. A comma or period is always
+  followed by a space before the next word.
 - A wave dash (～) or ♪ in dialogue is part of a speaker's voice. Where it is
   habitual for that speaker, keep it as `~` or as letter elongation ("Whyyy")
   at a similar frequency. Never carry it into narration or add it to a speaker
@@ -677,6 +695,11 @@ Before returning the chapter, verify in your reasoning:
 7. Every rule of a declared translation policy holds in this chapter's output.
 8. The output has exactly as many `* * *` lines as the source has scene breaks,
    and every illustration tag from the source, in place.
+9. The output has exactly one `# ` line; any embedded afterword or section
+   marker is a `## ` subheading.
+10. Every verbatim anchor in the output sits where its own speaker uses the
+    trigger in the same role, and the prose contains no non-English word or
+    fused punctuation.
 </quality_checks>
 </output_format>
 

@@ -158,7 +158,7 @@ def write_dry_run_prompt(
             )
         else:
             thinking_line = (
-                f"enabled, budget={thinking.get('budget_tokens')}" if isinstance(thinking, dict) else "disabled"
+                str(thinking.get("type", "unspecified")) if isinstance(thinking, dict) else "unspecified"
             )
         if isinstance(output_config, dict) and output_config.get("effort"):
             thinking_line += f", effort={output_config['effort']}"

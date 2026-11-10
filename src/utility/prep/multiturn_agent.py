@@ -91,7 +91,7 @@ def _call_deepseek_turn(
     system: Any,
     messages: List[Dict[str, Any]],
     max_output_tokens: int,
-    thinking_budget: int,
+    thinking: bool,
     effort: str,
     timeout_seconds: float,
     base_url: str,
@@ -105,10 +105,12 @@ def _call_deepseek_turn(
         max_tokens=max_output_tokens,
         system=system,
         messages=messages,
-        output_config={"effort": effort},
+        # DeepSeek thinks by default and ignores budget_tokens, so "off" must be
+        # an explicit type:disabled; effort only means something while thinking.
+        thinking={"type": "enabled" if thinking else "disabled"},
     )
-    if thinking_budget > 0:
-        kwargs["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+    if thinking:
+        kwargs["output_config"] = {"effort": effort}
     response = client.messages.create(**kwargs)
 
     text_parts: List[str] = []
@@ -158,7 +160,7 @@ def _call_deepseek_turn(
 def _generate_prep_checkpoint(
     *,
     model: str,
-    thinking_budget: int,
+    thinking: bool,
     effort: str,
     timeout_seconds: float,
     base_url: str,
@@ -206,7 +208,7 @@ def _generate_prep_checkpoint(
         system="You maintain deterministic prep continuity. Output only the requested XML checkpoint.",
         messages=[{"role": "user", "content": checkpoint_prompt}],
         max_output_tokens=max_output_tokens,
-        thinking_budget=min(thinking_budget, max(1024, int(max_output_tokens) // 2)),
+        thinking=thinking,
         effort=effort,
         timeout_seconds=timeout_seconds,
         base_url=base_url,
@@ -318,6 +320,15 @@ def _reusable_artifact(
         )
         return None
 
+    try:
+        node_to_element(node)
+    except JsonNodeError as exc:
+        logger.warning(
+            "[PREP:multiturn] ignoring artifact %s — malformed beneath the top level: %s",
+            path, exc,
+        )
+        return None
+
     return node
 
 
@@ -415,8 +426,8 @@ def run_multiturn_prep(
     base_url = str(prep_cfg.get("endpoint", "https://api.deepseek.com/anthropic")).rstrip("/")
     timeout_seconds = float(prep_cfg.get("http_timeout_seconds", 900))
 
-    model = str(mt_cfg.get("flash_model", "deepseek-v4-flash"))
-    thinking_budget = int(mt_cfg.get("thinking_budget", 16000))
+    model = str(mt_cfg.get("flash_model", "deepseek-flash"))
+    thinking = bool(mt_cfg.get("thinking", True))
     effort = str(mt_cfg.get("effort", "high"))
     max_output_tokens = int(mt_cfg.get("max_output_tokens", 32000))
 
@@ -454,7 +465,7 @@ def run_multiturn_prep(
     )
 
     checkpoint_callback = _make_checkpoint_callback(
-        model=model, thinking_budget=thinking_budget, effort=effort,
+        model=model, thinking=thinking, effort=effort,
         timeout_seconds=timeout_seconds, base_url=base_url, api_key=api_key,
         volume_id=volume_id,
     )
@@ -541,7 +552,7 @@ def run_multiturn_prep(
                 system=prepared["system"],
                 messages=prepared["messages"],
                 max_output_tokens=max_output_tokens,
-                thinking_budget=thinking_budget,
+                thinking=thinking,
                 effort=effort,
                 timeout_seconds=timeout_seconds,
                 base_url=base_url,
@@ -551,6 +562,14 @@ def run_multiturn_prep(
             )
             try:
                 node = extract_json_node(raw, expected_tag=block_name)
+                # extract_json_node only checks the envelope's own 'tag'; a
+                # descendant missing one (e.g. a stray key typo'd in place of
+                # "tag") passes here and would otherwise only surface at final
+                # assembly — by then there's no retry-in-place path left, so
+                # one bad leaf node torches every already-committed block.
+                # Dry-run the same conversion assembly will do, so that
+                # failure is caught now, while retrying in place is still free.
+                node_to_element(node)
                 parse_error = None
                 break
             except JsonNodeError as exc:

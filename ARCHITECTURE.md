@@ -169,11 +169,11 @@ rationale and a step-by-step guide to adding/debugging a route).
 
 | Provider | Package | Model (config default) | Native reasoning artifact | Extra module |
 |---|---|---|---|---|
-| DeepSeek | `src/Deepseek/translator/` | `deepseek-v4-pro` | `thinking.budget_tokens` + DRDI (prose-injected CoT scaffolding — no native effort knob) | `deepseek_optimization.py` (DRDI/DOVB/CCT), `thinking_density.py` (density-map telemetry) |
+| DeepSeek | `src/Deepseek/translator/` | `deepseek-v4-pro` / `deepseek-flash` | `thinking.type` toggle + `output_config.effort` (low/high/max; `budget_tokens` is ignored by DeepSeek) + DRDI (prose-injected CoT scaffolding) | `deepseek_optimization.py` (DRDI/DOVB/CCT), `thinking_density.py` (density-map telemetry) |
 | Qwen | `src/Qwen/` | `qwen3.8-max` | Native hybrid thinking | `safety_fallback.py` (moderation-refusal → DeepSeek inheritance) |
 | OpenAI | `src/OpenAI/` | `gpt-6-sol` (Luna fallback; Astra selectable; Batch default) | `reasoning.summary` (opt-in, model-generated paraphrase — **not** raw CoT; requires org verification + model-tier support, neither detectable from this codebase) | `response.py` (lossless Responses-payload decoder), model-scoped fallback ledgers |
-| Anthropic | `src/Anthropic/` | `claude-opus-5-5` (`claude-sonnet-5`/`claude-opus-5`/`claude-fable-5-1` also selectable) | Adaptive thinking (always on for Opus 5.5 / Fable 5.1), explicit effort, 128K max output uniform across all four models | `batch.py` (extra module no other route has), `response.py` (Messages-payload decoder) |
-| Gemini | `src/Gemini/` | `gemini-4-argon` (`gemini-3.8-flash`/`gemini-3.6-flash`/`gemini-3.1-pro-preview` also selectable) | `thinking_level` with thought summaries; Long Context + Long Decode (background, >64K output) gated to Gemini 4 Argon | `batch.py` + `caching.py` (generateContent Batch API with explicit CachedContent), `response.py` |
+| Anthropic | `src/Anthropic/` | `claude-opus-5-5` (`claude-sonnet-5-5`/`claude-sonnet-5`/`claude-opus-5`/`claude-fable-5-1`/`claude-fable-5-2`/`claude-haiku-5-5` also selectable) | Adaptive thinking (always on for Opus 5.5 / Fable 5.1 / Fable 5.2), explicit effort, 128K max output uniform across all seven models; Haiku 5.5 priced on a two-tier card split at a 100K-token prompt | `batch.py` (extra module no other route has), `response.py` (Messages-payload decoder) |
+| Gemini | `src/Gemini/` | `gemini-4-argon` (`gemini-4-carbon`/`gemini-3.8-flash`/`gemini-3.6-flash`/`gemini-3.1-pro-preview` also selectable) | `thinking_level` with thought summaries; Long Context + Long Decode (background, >64K output) gated to Gemini 4 Argon and, on Argon-family assumptions not yet confirmed by Google, Gemini 4 Carbon | `batch.py` + `caching.py` (generateContent Batch API with explicit CachedContent), `response.py` |
 
 Shared infrastructure every provider's `agent.py` imports from `src/Deepseek/`
 (despite the package name, these are cross-provider, not DeepSeek-specific):

@@ -39,6 +39,9 @@ from .config import get_xtc_config
 from .xtc_export import VALID_FORMATS as XTC_FORMATS, export_xtc
 from . import device_budgets
 from src.Deepseek.common.atomic_io import atomic_write_text
+from src.Deepseek.common.config import get_config_section
+from src.Deepseek.common.refusal_guard import chapter_refusal_reason
+from src.Deepseek.common.structural_fidelity import parse_chapter_titles
 import re
 
 # The leading H1 line every translated chapter emits ("# Chapter Title") —
@@ -1318,6 +1321,13 @@ class BuilderAgent:
         manifest_items = []
         chapter_info = []  # For navigation
 
+        # A chapter the model refused is an apology, not prose. It must never
+        # reach the book, and the JP fallback in _resolve_chapter_markdown_path
+        # must not paper over it either.
+        refused_policy = self._refused_chapter_policy()
+        refused_titles = self._refused_placeholder_titles(work_dir)
+        refused_chapters: List[str] = []
+
         merge_enabled, merge_diag = self._should_merge_split_chapters_to_raw_structure(
             manifest, work_dir, chapters
         )
@@ -1358,6 +1368,18 @@ class BuilderAgent:
             merged_markdown_chunks: List[str] = []
             merged_source_files: List[str] = []
             for chapter in batch:
+                refusal = chapter_refusal_reason(chapter, translated_dir, jp_dir)
+                if refusal:
+                    refused_stem = Path(self._coerce_text(chapter.get('source_file', ''), '')).stem
+                    refused_chapters.append(refused_stem)
+                    print(f"     [REFUSED] {refused_stem}: {refusal}")
+                    if refused_policy == 'placeholder':
+                        placeholder_title = refused_titles.get(refused_stem) or refused_stem
+                        merged_markdown_chunks.append(
+                            f"# {placeholder_title}\n\n*This chapter has not been translated.*\n"
+                        )
+                        merged_source_files.append(self._coerce_text(chapter.get('source_file', ''), ''))
+                    continue
                 md_path = self._resolve_chapter_markdown_path(
                     chapter=chapter,
                     translated_dir=translated_dir,
@@ -1506,7 +1528,28 @@ class BuilderAgent:
             else:
                 print(f"     [OK] {source_file} -> {xhtml_filename}")
 
+        if refused_chapters:
+            outcome = "replaced with a placeholder page" if refused_policy == 'placeholder' else "left out of the book"
+            print(
+                f"     [WARNING] {len(refused_chapters)} refused chapter(s) {outcome}: "
+                f"{', '.join(refused_chapters)} (builder.refused_chapter_policy={refused_policy})"
+            )
+
         return manifest_items, chapter_info
+
+    @staticmethod
+    def _refused_chapter_policy() -> str:
+        """builder.refused_chapter_policy: 'skip' (default) or 'placeholder'."""
+        policy = str(get_config_section('builder').get('refused_chapter_policy', 'skip') or 'skip').strip().lower()
+        return policy if policy in ('skip', 'placeholder') else 'skip'
+
+    @staticmethod
+    def _refused_placeholder_titles(work_dir: Path) -> Dict[str, str]:
+        """English chapter titles from context.xml, for placeholder headings."""
+        try:
+            return parse_chapter_titles((work_dir / 'context.xml').read_text(encoding='utf-8'))
+        except OSError:
+            return {}
 
     def _resolve_chapter_markdown_path(
         self,

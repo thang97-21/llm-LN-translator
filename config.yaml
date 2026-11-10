@@ -78,7 +78,6 @@ prep:
   api_key_env: DEEPSEEK_API_KEY
   prompt: src/Deepseek/prompt/prep_prompt_deepseek_en.xml
   max_output_tokens: 384000
-  thinking_budget: 48000              # DeepSeek prep fallback default
   effort: high                       # output_config.effort for every prep
                                        # Pro call (unified path's single call,
                                       # and the parallel path's phase1_pro_root)
@@ -147,12 +146,9 @@ prep:
     fallback_to_unified: false         # do not launch a second expensive
                                         # strategy automatically after failure;
                                         # keep artifacts for an explicit retry
-    flash_model: deepseek-v4-flash
-    flash_thinking_budget: 32000        # 0 disables extended thinking for
-                                        # Flash calls entirely. Must stay
-                                        # below flash_max_output_tokens —
-                                        # budget_tokens counts against the
-                                        # same ceiling as the block output.
+    flash_model: deepseek-flash
+    flash_thinking: true                # false sends thinking:{type:disabled}
+                                        # for every Flash call
     flash_max_output_tokens: 384000     # each call returns ONE block, not
                                         # the whole document, but the verbose
                                         # blocks (scene_plans, eps_arc_tracker,
@@ -192,8 +188,8 @@ prep:
                                   # (a model/endpoint change resets the prefix) is
                                   # re-run anyway, so later turns can still see it.
                                   # `mtl.py prep --force-rerun` overrides per run.
-    flash_model: deepseek-v4-flash
-    thinking_budget: 64000              # 0 disables extended thinking
+    flash_model: deepseek-flash
+    thinking: true                      # false sends thinking:{type:disabled}
     effort: max                        # output_config.effort for every turn
     max_output_tokens: 384000            # per-block ceiling — one turn returns
                                          # ONE block's JSON envelope, not the
@@ -242,6 +238,14 @@ translation:
   # Phase 2 provider route: deepseek | qwen | openai | anthropic | gemini.
   provider: anthropic                 # deepseek | qwen | openai | anthropic | gemini
 
+  # Retry Refused Chapters has its own paid route, independent of provider above.
+  retry_model:
+    provider: deepseek
+    model: deepseek-flash
+    thinking:
+      enabled: true
+      effort: max
+
   # Master prompt selection. The base prompt consolidates all 13 RAG module
   # policies inline — no external RAG modules, ChromaDB, or vector stores
   # are needed at runtime.
@@ -286,9 +290,14 @@ translation:
   deepseek:
 
     # ── Model & Connection ──────────────────────────────────────────────────
-    # DeepSeek V4 Pro (~$0.435/$0.87 per MTok input/output, 75% discount).
-    # Switch to deepseek-v4-flash for ~3× cheaper throughput ($0.14/$0.28).
-    model: deepseek-v4-pro              # deepseek-v4-pro | deepseek-v4-flash
+    # Off-peak USD/MTok (cache-miss in / out); peak (01-04 & 06-10 UTC,
+    # Mon-Fri) is 2x. Rates live in src/Deepseek/common/deepseek_pricing.json.
+    #   deepseek-flash   DeepSeek-V4.1-Flash-1017  $0.15 / $0.60
+    #   deepseek-v4-pro  DeepSeek-V4-Pro-0813      $0.66 / $1.98
+    # deepseek-v4-flash is a retired alias, now served by the 1017 build.
+    # The 1017 build's headline addition, Search & Fetch, is wired as the
+    # web_search fact-check tool below; it works on either model.
+    model: deepseek-flash              # deepseek-flash | deepseek-v4-pro
 
     # Anthropic-compatible Messages endpoint. DeepSeek's native /anthropic
     # path supports the full Messages API including thinking, streaming,
@@ -321,24 +330,15 @@ translation:
 
     # ── Thinking / Reasoning ────────────────────────────────────────────────
     thinking:
-      # Master toggle. When disabled, the client skips the thinking
-      # budget and output_config.effort fields entirely.
+      # Master toggle, sent as thinking:{type:enabled|disabled}. DeepSeek
+      # thinks by default, so false must be sent explicitly to take effect.
+      # There is no token budget: DeepSeek ignores budget_tokens.
       enabled: true
 
-      # Token budget allocated per turn for DeepSeek's internal chain-
-      # of-thought (CoT). Rendered as `thinking.budget_tokens` in the
-      # Anthropic-format request.  48K is the production value; reduce
-      # to 16K for COLD-band chapters if using per-chapter budget routing
-      # (not implemented in the bare client — DRDI is the primary
-      # reasoning control instead).
-      budget_tokens: 64000
-
-      # Anthropic-format effort level. DeepSeek ignores this at the API
-      # level (it has no native effort routing), but the client still
-      # sends it in output_config for forward-compatibility if DeepSeek
-      # ever adds server-side effort support. The actual per-chapter
-      # reasoning intensity is controlled via DRDI (see below).
-      effort: xhigh                         # max | xhigh/high | medium | low
+      # output_config.effort — the only reasoning-depth control DeepSeek
+      # honors. Documented values are low | high | max; medium and xhigh
+      # are silently remapped to high, so they are not offered.
+      effort: max                         # max | high | low
 
     # ── Auto-Prefix Cache ───────────────────────────────────────────────────
     caching:
@@ -359,6 +359,33 @@ translation:
       # conversation state file.
       thinking_analytics:
         enabled: true
+
+    # ── web_search (Search & Fetch server tool) ──────────────────────────────
+    # DeepSeek's fact-check tool, mirroring translation.anthropic.web_search.
+    # Shipped with DeepSeek-V4.1-Flash-1017 (2026-10-17): the /anthropic
+    # endpoint runs {"type":"web_search_20250305","name":"web_search",
+    # "max_uses":N} server-side and returns server_tool_use +
+    # web_search_tool_result blocks -- no client tool loop.
+    # Billing: $0.75 per 1,000 SUCCESSFUL searches (empty/failed/timed-out are
+    # free), counted from usage.server_tool_use.tool_search; the free period
+    # ended 2026-10-31 16:00 UTC. Rate in deepseek_pricing.json -> tool_pricing.
+    # Source: api-docs.deepseek.com/guides/search/ and
+    # api-docs.deepseek.com/guides/anthropic_api (fetched 2026-11-10).
+    #
+    # Gate design differs from the Anthropic route ON PURPOSE: when enabled,
+    # the tool is declared on EVERY chapter and require_signal only flips
+    # tool_choice auto/none. The tool schema is part of DeepSeek's cached
+    # prefix, and the conversation ledger logs a cache reset whenever the
+    # tools hash moves -- toggling the tool itself per chapter would reset the
+    # cache on every flagged/unflagged boundary. Whether tool_choice alone
+    # moves DeepSeek's prefix cache is undocumented; watch [DEEPSEEK-CACHE].
+    # Turning `enabled` on or off mid-volume IS a one-time prefix change
+    # (tool list + the <web_search_policy> system paragraph).
+    web_search:
+      enabled: true
+      type: web_search_20250305  # the only type DeepSeek documents
+      max_uses: 5                # same per-request cap the Anthropic route validated
+      require_signal: true       # shared gate: chapter_signals.chapter_qualifies_for_tools
 
     # ── Persistent Conversation ─────────────────────────────────────────────
     conversation:
@@ -424,7 +451,7 @@ translation:
       # If the checkpoint summarizer itself fails (API error), should the
       # translation fail closed (abort) or continue without a checkpoint?
       # true = abort (safe); false = continue (risks context overflow).
-      fail_closed_on_checkpoint_error: true
+      fail_closed_on_checkpoint_error: false
 
     # ── Output Continuation ─────────────────────────────────────────────────
     # When a chapter's response is cut off by the per-turn output cap
@@ -442,13 +469,13 @@ translation:
     optimizations:
 
       # DRDI — DeepSeek Reasoning Directive Injection.
-      # DeepSeek ignores the Anthropic `effort` parameter, so DRDI injects
-      # EPS-band CoT scaffolding directly into the user turn. Each EPS
+      # output_config.effort sets DeepSeek's overall reasoning depth (one
+      # value for the whole run); DRDI adds per-scene steering on top by
+      # injecting EPS-band CoT scaffolding into the user turn. Each EPS
       # band (HOT/WARM/NEUTRAL/COOL/COLD) maps to a prose reasoning
       # directive that tells DeepSeek how deeply to think about the scene.
       #
-      # Disable for baseline throughput testing or when running Flash
-      # with fixed reasoning budget.
+      # Disable for baseline throughput testing.
       drdi:
         enabled: true
 
@@ -575,7 +602,7 @@ translation:
   openai:
     # GPT-6 Sol is the primary literary route; Astra remains selectable.
     # GPT-6 Luna is the lower-cost operational fallback.
-    model: gpt-6-sol
+    model: gpt-6.1-sol
     endpoint: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
     organization_env: OPENAI_ORG_ID
@@ -612,7 +639,7 @@ translation:
       # Keep the standard model mode unless an operator explicitly selects
       # pro. Effort is independent and defaults to the maximum literary pass.
       mode: standard                 # standard | pro
-      effort: max                    # none | minimal | low | medium | high | xhigh | max
+      effort: xhigh                    # none | minimal | low | medium | high | xhigh | max
       context: all_turns             # auto | current_turn | all_turns
       include_encrypted_content: true
 
@@ -705,12 +732,36 @@ translation:
   #
   # Scoped, deliberately, to the current Claude-5 family that shares one
   # capability profile end to end: claude-opus-5-5 (default), claude-sonnet-5-5,
-  # claude-sonnet-5, claude-opus-5, claude-fable-5-1 — all five adaptive-thinking-only,
+  # claude-sonnet-5, claude-opus-5, claude-fable-5-1, claude-fable-5-2,
+  # claude-haiku-5-5 — all seven adaptive-thinking-only,
   # 1M context, 128K max output, and a hard 400 on any non-default
   # temperature/top_p/top_k regardless of thinking state. Claude Haiku 4.5
-  # (the one current-family model still on manual budget_tokens thinking,
-  # 200K context, 64K output) is out of scope for this route by design, not
-  # omission.
+  # (manual budget_tokens thinking, 200K context, 64K output) stays out of
+  # scope by design; Haiku 5.5 dropped all three of those, which is why it
+  # is in.
+  #
+  # claude-fable-5-2 (added 2026-11-10 ALONGSIDE claude-fable-5-1): $8/$40
+  # per MTok, cache reads $0.20, batch $4/$20. Thinking always on (disabled
+  # and budget_tokens are 400s), effort default "high". The preserved-thinking
+  # prefix check applies to EVERY account, not only post-2026-08-31 ones, and
+  # Fable 5.1 cannot read its thinking blocks -- don't flip a half-translated
+  # volume from 5-2 back to 5-1 and expect the reasoning to carry. As an
+  # advisor executor it accepts only claude-fable-5-2 / claude-mythos-5-2.
+  # Source: platform.claude.com/docs/en/models/fable-5-2/migration-guide
+  # (fetched 2026-11-10)
+  #
+  # claude-haiku-5-5 (added 2026-11-10): $0.10/$0.50 per MTok for prompts up
+  # to 100K tokens, $0.50/$2.50 above -- and "prompt" counts cache reads and
+  # writes, so a long replayed ledger tips a chapter onto the 5x card even
+  # when nearly all of it is a cache hit. If you run it for cost, size
+  # conversation.max_verbatim_chapters / verbatim_ceiling_ratio so the
+  # replayed prefix stays under 100K. Effort defaults to "medium" (always sent
+  # explicitly here). Thinking turns off with plain "disabled" at effort high
+  # or below. No server-side refusal fallback, which this route never uses
+  # anyway. It is a Haiku: expect it to trail Sonnet on literary voice, and
+  # check the QC gate before trusting a volume to it.
+  # Source: platform.claude.com/docs/en/about-claude/pricing (fetched
+  # 2026-11-10) and the claude-api Haiku 5.5 migration guide.
   #
   # claude-fable-5 was retired here on 2026-09-03 for claude-fable-5-1
   # (released 2026-09-01): same input/output price, same tokenizer, and cache
@@ -759,7 +810,7 @@ translation:
     # (claude-opus-4-8 or claude-sonnet-5 as advisor, readable
     # advisor_result), set this to claude-sonnet-5 instead: that executor is
     # still fully supported and untouched by the sonnet-5-5 migration.
-    model: claude-sonnet-5-5      # claude-opus-5-5 | claude-sonnet-5-5 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1
+    model: claude-sonnet-5-5      # claude-opus-5-5 | claude-sonnet-5-5 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1 | claude-fable-5-2 | claude-haiku-5-5
     endpoint: https://api.anthropic.com
     api_key_env: ANTHROPIC_API_KEY
     anthropic_version: "2023-06-01"
@@ -778,7 +829,7 @@ translation:
 
     # ── Adaptive Thinking ────────────────────────────────────────────────────
     thinking:
-      # Master toggle. claude-fable-5-1 and claude-opus-5-5 reject
+      # Master toggle. claude-fable-5-1, claude-fable-5-2 and claude-opus-5-5 reject
       # thinking:{type:"disabled"} outright (and budget_tokens likewise) —
       # thinking is always on and the client keeps it on for those models
       # even if this is set to false. Lower effort instead.
@@ -788,6 +839,9 @@ translation:
       # "disabled" ("disabled" is itself a 400 on this model) -- and that
       # only works at effort high or below. See BETWEEN_TOOLS_ONLY_MODELS in
       # client.py if you ever set this false with effort: xhigh or max.
+      #
+      # claude-haiku-5-5 takes a plain "disabled" when this is false (like
+      # claude-opus-5); no effort is sent on that path, so it stays valid.
       enabled: true
 
       # "summarized" returns readable thinking text (billed the same either
@@ -964,7 +1018,16 @@ translation:
       # executor. Fable 5.1 is the newest generally listed model in that set
       # and Anthropic's named pick for lifting a Sonnet executor; Mythos 5.1
       # is also valid but absent from the public models overview.
-      model: claude-opus-5-5        # claude-opus-4-8 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1 | claude-opus-5-5 | claude-sonnet-5-5
+      #   claude-fable-5-2 -- encrypted; per its migration guide (fetched
+      #                       2026-11-10) EVERY executor accepts it as an
+      #                       advisor. It is also the ONLY advisor (with
+      #                       claude-mythos-5-2) a claude-fable-5-2 executor
+      #                       accepts -- switching `model` to claude-fable-5-2
+      #                       means switching this too, or the first request 400s.
+      # A claude-haiku-5-5 executor pairs with itself, Sonnet 5 / 5.5, Opus
+      # 4.7+, or any Fable / Mythos model; plaintext vs encrypted follows the
+      # advisor picked, as on claude-sonnet-5.
+      model: claude-fable-5-2      # claude-opus-4-8 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1 | claude-fable-5-2 | claude-opus-5-5 | claude-sonnet-5-5 | claude-haiku-5-5
       max_tokens: 24000          # validated in Run 8
       max_uses: 2                # per-request cap (the tool has no per-conversation cap)
       max_pause_resumes: 2       # resend budget for stop_reason: pause_turn
@@ -1139,7 +1202,7 @@ translation:
   # generateContent Batch API in waves, with an explicit CachedContent per
   # wave when it pays. Select with translation.provider: gemini.
   gemini:
-    model: gemini-4-argon          # gemini-4-argon | gemini-3.8-flash | gemini-3.6-flash | gemini-3.1-pro-preview
+    model: gemini-4-argon          # gemini-4-argon | gemini-4-carbon | gemini-3.8-flash | gemini-3.6-flash | gemini-3.1-pro-preview
     api_key_env: GEMINI_API_KEY      # falls back to GOOGLE_API_KEY
     http_timeout_seconds: 900
     master_prompt: src/Gemini/prompts/master_prompt_gemini_en.md
@@ -1157,9 +1220,10 @@ translation:
       # looping. The client never sends them.
 
     thinking:
-      # low | medium | high on 3.8 Flash, 3.1 Pro and gemini-4-argon
-      # ("minimal" is a 400 on 3.8 Flash and unlisted for Argon); 3.6 Flash
-      # also accepts minimal. Argon's API default is medium. Validated at startup.
+      # low | medium | high on 3.8 Flash, 3.1 Pro, gemini-4-argon and
+      # gemini-4-carbon ("minimal" is a 400 on 3.8 Flash and unlisted for
+      # Argon; Carbon's table is assumed to match Argon's); 3.6 Flash also
+      # accepts minimal. Argon's API default is medium. Validated at startup.
       # 3.8 Flash defaults to medium on the API; high is the literary default
       # here, pending a sweep on this route's own chapters.
       level: high
@@ -1188,14 +1252,18 @@ translation:
       summary_tail_chars: 480
       previous_chapter_tail_chars: 1200
 
-    # ── Long Context + Long Decode (gemini-4-argon ONLY) ────────────────────
-    # Inert on every other model regardless of these switches.
+    # ── Long Context + Long Decode (gemini-4-argon / gemini-4-carbon ONLY) ──
+    # Inert on every other model regardless of these switches. Carbon is
+    # gated on Argon's behavior. Probed 2026-11-10: the Interactions API
+    # accepts background=true with max_output_tokens above 65,536 on Carbon;
+    # chunked decode on a genuinely long output is not yet confirmed.
     long_context:
       enabled: true
       # One window SHARED by input, thinking and output. The ledger compacts
       # against (context_window - output reservation), and the reservation
       # is the active output ceiling -- long_decode.max_output_tokens when
-      # long decode is on. Overrides conversation.context_window on Argon.
+      # long decode is on. Overrides conversation.context_window on Argon
+      # and Carbon.
       context_window: 1048576
     long_decode:
       enabled: true
@@ -1213,8 +1281,9 @@ translation:
     # caching through the chain. Batch waves put their shared prefix (system
     # instruction + replayed chapters) in one CachedContent when the estimated
     # saving beats the hourly storage cost by break_even_margin.
-    # gemini-4-argon: this whole block is inert -- explicit caching is not
-    # supported. Argon rides implicit caching on shared prefixes of 6,144+
+    # gemini-4-argon / gemini-4-carbon: this whole block is inert -- explicit
+    # caching is not supported (Carbon's models.get lists no createCachedContent).
+    # Argon rides implicit caching on shared prefixes of 6,144+
     # tokens (durable caching on by default per Google's Gemini Enterprise
     # Argon guide; no switch exists on either API), so static content
     # stays at the start of the prompt: master policy, then volume context.
@@ -1233,7 +1302,7 @@ translation:
 
     # ── Batch API (generateContent) ─────────────────────────────────────────
     batch:
-      enabled: false
+      enabled: true
       wave_size: 4                   # 1 = full sequential continuity at batch prices
       seed_chapters: 1
       seed_via_batch: true
@@ -1333,6 +1402,13 @@ builder:
   # actually implements. See src/builder/device_profiles.py.
   device_profile: standard
 
+  # What the build does with a chapter the model refused in prose (manifest.json
+  # translation_status "refused", or an EN file that is a refusal). The refusal
+  # text is never packaged, and the builder never substitutes the JP source.
+  #   skip         leave the chapter out of the book and the TOC (default)
+  #   placeholder  keep its place with a one-line "has not been translated" page
+  refused_chapter_policy: skip
+
   # Image optimization for cover/kuchie/illustrations.
   # Consumed by the 'standard' profile; the xteink profiles carry their own
   # panel-derived values and ignore these.
@@ -1397,9 +1473,8 @@ mcp_harness:
   subagents:
     prep:
       enabled: true
-      model: deepseek-v4-flash
-      thinking_budget: 64000
-      effort: xhigh
+      model: deepseek-flash
+      effort: high
       max_output_tokens: 128000
 
     translator:

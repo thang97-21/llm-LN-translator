@@ -105,7 +105,7 @@ def _call_deepseek(
     system: str,
     user_message: str,
     max_output_tokens: int,
-    thinking_budget: int,
+    thinking: bool,
     effort: str,
     timeout_seconds: float,
     base_url: str,
@@ -119,10 +119,12 @@ def _call_deepseek(
         max_tokens=max_output_tokens,
         system=system,
         messages=[{"role": "user", "content": user_message}],
-        output_config={"effort": effort},
+        # DeepSeek thinks by default and ignores budget_tokens, so "off" must be
+        # an explicit type:disabled; effort only means something while thinking.
+        thinking={"type": "enabled" if thinking else "disabled"},
     )
-    if thinking_budget > 0:
-        kwargs["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+    if thinking:
+        kwargs["output_config"] = {"effort": effort}
     response = client.messages.create(**kwargs)
 
     text_parts: List[str] = []
@@ -212,12 +214,11 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
     timeout_seconds = float(prep_cfg.get("http_timeout_seconds", 900))
 
     pro_model = str(prep_cfg.get("model", "deepseek-v4-pro"))
-    pro_thinking = int(prep_cfg.get("thinking_budget", 48000))
     pro_max_tokens = int(prep_cfg.get("max_output_tokens", 128000))
     pro_effort = str(prep_cfg.get("effort", "max"))
 
-    flash_model = str(parallel_cfg.get("flash_model", "deepseek-v4-flash"))
-    flash_thinking = int(parallel_cfg.get("flash_thinking_budget", 8000))
+    flash_model = str(parallel_cfg.get("flash_model", "deepseek-flash"))
+    flash_thinking = bool(parallel_cfg.get("flash_thinking", True))
     flash_max_tokens = int(parallel_cfg.get("flash_max_output_tokens", 32000))
     flash_effort = str(parallel_cfg.get("flash_effort", "max"))
     warming_block = str(parallel_cfg.get("warming_block", "voice_fingerprints"))
@@ -239,7 +240,7 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
         system=system_shared,
         user_message=build_pro_user_message(shared_prefix),
         max_output_tokens=pro_max_tokens,
-        thinking_budget=pro_thinking,
+        thinking=True,
         effort=pro_effort,
         timeout_seconds=timeout_seconds,
         base_url=base_url,
@@ -267,7 +268,7 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
         system=system_shared,
         user_message=build_flash_user_message(common_prefix, warming_block),
         max_output_tokens=flash_max_tokens,
-        thinking_budget=flash_thinking,
+        thinking=flash_thinking,
         effort=flash_effort,
         timeout_seconds=timeout_seconds,
         base_url=base_url,
@@ -289,7 +290,7 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
             system=system_shared,
             user_message=build_flash_user_message(common_prefix, block_name),
             max_output_tokens=flash_max_tokens,
-            thinking_budget=flash_thinking,
+            thinking=flash_thinking,
             effort=flash_effort,
             timeout_seconds=timeout_seconds,
             base_url=base_url,

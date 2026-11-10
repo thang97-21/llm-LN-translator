@@ -58,7 +58,6 @@ def _call_deepseek_prep(system_instruction: str, user_message: str, *, volume_id
     base_url = str(cfg.get("endpoint", "https://api.deepseek.com/anthropic")).rstrip("/")
     model = str(cfg.get("model", "deepseek-v4-pro"))
     max_output_tokens = int(cfg.get("max_output_tokens", 128000))
-    thinking_budget = int(cfg.get("thinking_budget", 48000))
     effort = str(cfg.get("effort", "max"))
     timeout_seconds = float(cfg.get("http_timeout_seconds", 900))
 
@@ -87,7 +86,7 @@ def _call_deepseek_prep(system_instruction: str, user_message: str, *, volume_id
         max_tokens=max_output_tokens,
         system=system_instruction,
         messages=[{"role": "user", "content": user_message}],
-        thinking={"type": "enabled", "budget_tokens": thinking_budget},
+        thinking={"type": "enabled"},  # DeepSeek ignores budget_tokens
         output_config={"effort": effort},
     )
 

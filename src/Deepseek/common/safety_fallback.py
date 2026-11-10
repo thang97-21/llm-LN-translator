@@ -16,9 +16,9 @@ the route does NOT retry. Instead it hands the chapter to the DeepSeek route
    context.xml with a marker stating that this run succeeds from a safety
    refusal and all translation decisions must inherit from the source
    provider.
-4. The chapter is then translated via the DeepSeek route (which embeds
-   context.xml verbatim in its system prompt, so the injected block reaches
-   the model without any prompt surgery).
+4. DeepSeek's conversation ledger is rebuilt from accepted earlier JP/EN
+   chapter pairs, then the refused chapter is translated via the DeepSeek
+   route (which embeds context.xml verbatim in its system prompt).
 
 The ``<translation_inheritance>`` block is seeded ``<pending/>`` by the
 Librarian shell and left pending by prep; it is populated only at runtime,
@@ -45,6 +45,7 @@ from xml.etree import ElementTree as ET
 
 from src.Deepseek.common.atomic_io import atomic_write_json, atomic_write_text
 from src.Deepseek.common.config import PIPELINE_ROOT, get_config_section
+from src.Deepseek.common.refusal_guard import detect_refusal, safety_fallback_blocked
 from src.utility.prep.agent import _call_deepseek_prep
 
 logger = logging.getLogger(__name__)
@@ -133,15 +134,34 @@ def _chapter_sort_key(chapter_id: str) -> Tuple[int, str]:
 
 
 def _prior_completed_chapters(work_dir: Path, exclude_chapter_id: str) -> List[str]:
-    """Sorted ids of EN chapters already on disk, excluding the refused one."""
+    """Sorted accepted EN chapters before the refused chapter."""
     en_dir = Path(work_dir) / "EN"
     if not en_dir.is_dir():
         return []
-    ids = [
-        path.stem.replace("_EN", "")
-        for path in en_dir.glob("CHAPTER_*_EN.md")
-        if path.stem.replace("_EN", "") != exclude_chapter_id
-    ]
+    manifest_path = Path(work_dir) / "manifest.json"
+    completed = None
+    if manifest_path.is_file():
+        import json
+
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        completed = {
+            Path(entry["source_file"]).stem
+            for entry in manifest.get("chapters", [])
+            if isinstance(entry, dict) and entry.get("translation_status") == "completed"
+            and entry.get("source_file")
+        }
+    ids = []
+    for path in en_dir.glob("CHAPTER_*_EN.md"):
+        chapter_id = path.stem.removesuffix("_EN")
+        if _chapter_sort_key(chapter_id) >= _chapter_sort_key(exclude_chapter_id):
+            continue
+        if completed is not None and chapter_id not in completed:
+            continue
+        jp_path = Path(work_dir) / "JP" / f"{chapter_id}.md"
+        jp_chars = len(jp_path.read_text(encoding="utf-8")) if jp_path.is_file() else None
+        if detect_refusal(path.read_text(encoding="utf-8"), jp_chars=jp_chars):
+            continue
+        ids.append(chapter_id)
     return sorted(ids, key=_chapter_sort_key)
 
 
@@ -313,6 +333,11 @@ def fallback_translate_chapter(
     cfg = config or (get_config_section("translation").get("safety_fallback", {}) or {})
     if not cfg.get("enabled", True):
         raise refusal
+    # The explicit retry command (mtl retry-refused) re-submits a refused chapter
+    # to the configured provider and reports the outcome; it never hands the
+    # chapter to a different provider. See refusal_guard.safety_fallback_disabled.
+    if safety_fallback_blocked():
+        raise refusal
 
     marker = str(cfg.get("marker") or _default_marker(source_provider))
     refusal_code = grab_refusal_code(refusal, default=refusal_code_default)
@@ -368,7 +393,52 @@ def fallback_translate_chapter(
         volume_id=volume_id,
         dry_run=dry_run,
     )
-    return translator.translate_chapter(chapter_path, {"chapter_id": chapter_id})
+    manager = translator.client.conversation_manager
+    if not dry_run and (manager is None or not manager.enabled):
+        raise refusal from RuntimeError("DeepSeek conversation is disabled; cannot rebuild prior chapters")
+    if manager is not None and not dry_run:
+        prior_turns = []
+        for prior_id in _prior_completed_chapters(work_dir, chapter_id):
+            jp_path = Path(work_dir) / "JP" / f"{prior_id}.md"
+            en_path = Path(work_dir) / "EN" / f"{prior_id}_EN.md"
+            if not jp_path.is_file():
+                raise refusal from FileNotFoundError(f"Missing JP source for completed {prior_id}: {jp_path}")
+            prior_turns.append((prior_id, jp_path.read_text(encoding="utf-8"), en_path.read_text(encoding="utf-8"), en_path))
+        manager.rebuild_from_completed_files(prior_turns)
+        logger.info("[SAFETY-FALLBACK] %s — rebuilt DeepSeek conversation from %d accepted chapters", chapter_id, len(prior_turns))
+    text = translator.translate_chapter(chapter_path, {"chapter_id": chapter_id})
+    if not dry_run and detect_refusal(text, jp_chars=len(Path(chapter_path).read_text(encoding="utf-8"))):
+        raise refusal from RuntimeError("DeepSeek also refused the chapter in prose")
+    return text
+
+
+def fallback_prose_refusal(
+    *,
+    text: str,
+    jp_source: str,
+    work_dir: Path,
+    volume_id: str,
+    chapter_path: Path,
+    chapter_id: str,
+    source_provider: str,
+) -> Optional[str]:
+    """Hand a detected source-provider prose refusal to the normal fallback."""
+    reason = detect_refusal(text, jp_chars=len(jp_source))
+    if not reason or safety_fallback_blocked():
+        return None
+    cfg = get_config_section("translation").get("safety_fallback", {}) or {}
+    if not cfg.get("enabled", True):
+        return None
+    return fallback_translate_chapter(
+        work_dir=work_dir,
+        volume_id=volume_id,
+        chapter_path=chapter_path,
+        chapter_id=chapter_id,
+        refusal=RuntimeError(reason),
+        source_provider=source_provider,
+        refusal_code_default="prose_refusal",
+        config=cfg,
+    )
 
 
 def _xml_escape(text: str) -> str:

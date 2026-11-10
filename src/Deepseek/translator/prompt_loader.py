@@ -51,13 +51,35 @@ def inject_character_voices(prompt: str, voice_block: Optional[str]) -> str:
     return prompt.replace(_CHARACTER_VOICE_SLOT_COMMENT, voice_block or "")
 
 
+# Adapted from the closing paragraph of src/Anthropic/advisor_prompts.py's
+# ESCALATION_BLOCK (Run 9's ratified web_search text), with the two advisor
+# references cut -- this route has no advisor. That text was validated on
+# Claude, not DeepSeek; the last sentence is new here, because a search
+# announcement in the content channel is a known way for chapter output to
+# pick up non-prose (the client also filters it, belt and braces).
+WEB_SEARCH_POLICY = """<web_search_policy>
+Some chapters give you a web_search tool. When a real-world reference — a band, song, media title, real
+person, place, event, brand, or a phrase that echoes something famous — cannot be confirmed from project
+context or your own knowledge with confidence, search for it directly rather than guessing. Reserve the
+native or romanized form for what an actual search confirms has no established English equivalent — not
+for whatever you didn't get around to checking. Never mention a search in your output: the translated
+chapter is the only thing you write.
+</web_search_policy>"""
+
+
 def build_system_instruction(
     *,
     context_xml: Optional[str] = None,
     voice_block: Optional[str] = None,
     prompt_path: Optional[Path] = None,
+    web_search_enabled: bool = False,
 ) -> str:
-    """Assemble the final system prompt: master prompt + context.xml + voices."""
+    """Assemble the final system prompt: master prompt + context.xml + voices.
+
+    web_search_enabled appends WEB_SEARCH_POLICY. It is volume-stable (config,
+    not the per-chapter gate), so it never moves the cached system prefix
+    between chapters.
+    """
     prompt = load_master_prompt(prompt_path)
     prompt = inject_context_xml(prompt, context_xml)
     prompt = inject_character_voices(prompt, voice_block)
@@ -65,6 +87,8 @@ def build_system_instruction(
     # anchor extractor was copied) — drop the comment marker so it doesn't
     # leak into the API payload as a no-op HTML comment.
     prompt = prompt.replace(_LITERACY_ANCHOR_SLOT_COMMENT, "")
+    if web_search_enabled:
+        prompt = f"{prompt.rstrip()}\n\n{WEB_SEARCH_POLICY}\n"
     return prompt
 
 

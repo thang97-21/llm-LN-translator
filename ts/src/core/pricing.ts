@@ -1,4 +1,5 @@
 import type { ConfigFieldState } from './configFile.js';
+import { deepseekRatesAt } from './deepseekPricing.js';
 
 type Rates = Readonly<{
   input: number;
@@ -63,16 +64,6 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     providerLabel: 'OpenAI', displayName: 'GPT-6 Luna', source: 'https://developers.openai.com/api/docs/models/gpt-6-luna', sourceLabel: 'OpenAI Docs',
     standardRates: { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
     note: 'For requests over 272K input tokens: input/cache/write 2×; output 1.5×.',
-  },
-  'deepseek-v4-flash': {
-    providerLabel: 'DeepSeek', displayName: 'DeepSeek-V4-Flash', source: 'https://api-docs.deepseek.com/quick_start/pricing/', sourceLabel: 'DeepSeek API pricing docs',
-    standardRates: { input: 0.14, cacheRead: 0.0028, cacheWrite: null, output: 0.28 },
-    note: 'Current official API tariff is flat; no peak-hour window is published.',
-  },
-  'deepseek-v4-pro': {
-    providerLabel: 'DeepSeek', displayName: 'DeepSeek-V4-Pro', source: 'https://api-docs.deepseek.com/quick_start/pricing/', sourceLabel: 'DeepSeek API pricing docs',
-    standardRates: { input: 0.435, cacheRead: 0.003625, cacheWrite: null, output: 0.87 },
-    note: 'Current official API tariff is flat; no peak-hour window is published.',
   },
   'qwen3.7-max': {
     providerLabel: 'QwenCloud', displayName: 'Qwen 3.7 Max', source: 'https://www.qwencloud.com/models/qwen3.7-max', sourceLabel: 'QwenCloud model pricing',
@@ -181,6 +172,21 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     serviceTierFactors: { flex: 0.5, priority: 1.8 },
     note: 'Output includes thinking tokens. Implicit caching only — cache reads bill at 5% of input (95% off) on shared prefixes of 6,144+ tokens; durable caching on by default (per Google’s Gemini Enterprise Argon guide); no explicit cache, no storage charge. No >200K tier: the whole 1,048,576-token window bills flat. Not on the Free tier. Search/Maps grounding: 5,000 free requests/month (shared across Gemini 3+), then $14 per 1,000.',
   },
+  // Mirrors token_telemetry.py's gemini-4-carbon row. Source: Google's launch
+  // post (checked 2026-11-10) — Carbon launches at Argon's introductory price,
+  // then $4 / $20. No Carbon end date or tier factors are published, so
+  // Argon's are reused; UNVERIFIED until the pricing page lists Carbon.
+  'gemini-4-carbon': {
+    providerLabel: 'Google Gemini', displayName: 'Gemini 4 Carbon', source: 'https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-carbon/', sourceLabel: 'Gemini 4 Carbon launch post',
+    standardRates: { input: 4, cacheRead: 0.2, cacheWrite: null, output: 20 },
+    promotion: {
+      label: 'Introductory pricing', endsAt: '2026-12-01T00:00:00Z',
+      description: 'Introductory rates announced at launch; the end date is assumed to match Gemini 4 Argon (1 December 2026) — Google has not published one for Carbon.',
+      rates: { input: 2, cacheRead: 0.1, cacheWrite: null, output: 10 },
+    },
+    serviceTierFactors: { flex: 0.5, priority: 1.8 },
+    note: 'Unverified: no developer pricing page lists Carbon yet; access is limited to Fairwind partners. Output includes thinking tokens. Implicit caching assumed (95% off cache reads), no explicit cache or storage charge; flex/priority factors assumed from Argon.',
+  },
   'gemini-3.1-pro-preview': {
     providerLabel: 'Google Gemini', displayName: 'Gemini 3.1 Pro Preview', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-pro-preview', sourceLabel: 'Gemini API pricing',
     standardRates: { input: 2, cacheRead: 0.2, cacheWrite: null, output: 12 },
@@ -190,6 +196,18 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     providerLabel: 'Anthropic', displayName: 'Claude Fable 5.1', source: 'https://platform.claude.com/docs/en/models/fable-5-1/overview', sourceLabel: 'Anthropic Fable 5.1 model page',
     standardRates: { input: 10, cacheRead: 0.25, cacheWrite: 12.5, output: 50 },
     note: 'Cache read is 2.5% of input — a per-model rate Fable 5.1 states outright, NOT the family 10% multiplier the other two follow. Cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $20/MTok.',
+  },
+  // Mirrors token_telemetry.py's claude-fable-5-2 / claude-haiku-5-5 rows,
+  // verified 2026-11-10 against platform.claude.com/docs/en/about-claude/pricing.
+  'claude-fable-5-2': {
+    providerLabel: 'Anthropic', displayName: 'Claude Fable 5.2', source: 'https://platform.claude.com/docs/en/about-claude/pricing', sourceLabel: 'Anthropic API pricing',
+    standardRates: { input: 8, cacheRead: 0.2, cacheWrite: 10, output: 40 },
+    note: 'Cache read is 2.5% of input, the Fable-line rate. Cache write is the 5-minute TTL rate; the 1h TTL rate is $16/MTok.',
+  },
+  'claude-haiku-5-5': {
+    providerLabel: 'Anthropic', displayName: 'Claude Haiku 5.5', source: 'https://platform.claude.com/docs/en/about-claude/pricing', sourceLabel: 'Anthropic API pricing',
+    standardRates: { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
+    note: 'Rates for prompts up to 100K tokens. A prompt over 100K — counting cache reads and writes — bills the whole request at $0.50 / $0.05 / $0.625 / $2.50. The 1h cache-write rate is $0.20/MTok ($1 over 100K).',
   },
 };
 
@@ -209,6 +227,18 @@ function currentPromotion(pricing: ModelPricing, clock: Date): Promotion | undef
 export function translationPricingStatus(fields: readonly ConfigFieldState[], clock: Date = new Date()): TranslationPricingStatus {
   const provider = configuredValue(fields, 'translation.provider').toLowerCase();
   const model = configuredValue(fields, `translation.${provider}.model`).toLowerCase();
+  // DeepSeek's tariff is clock-sensitive (weekday peak windows), so it is read
+  // from the JSON the Python cost ledger uses instead of a static row here.
+  const deepseek = provider === 'deepseek' ? deepseekRatesAt(model, clock) : null;
+  if (deepseek) {
+    return {
+      provider, model, providerLabel: 'DeepSeek', displayName: deepseek.displayName,
+      rates: { input: deepseek.rates.cache_miss, cacheRead: deepseek.rates.cache_hit, cacheWrite: null, output: deepseek.rates.output },
+      rateLabel: `${deepseek.label} API pricing`, condition: null,
+      cacheReadLabel: 'cache read', cacheWriteLabel: 'cache write',
+      source: deepseek.source, sourceLabel: 'DeepSeek API pricing docs', note: deepseek.note,
+    };
+  }
   const pricing = PRICING[model];
   if (!pricing) {
     const labels: Readonly<Record<string, string>> = { qwen: 'Qwen / Model Studio', deepseek: 'DeepSeek', openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini' };

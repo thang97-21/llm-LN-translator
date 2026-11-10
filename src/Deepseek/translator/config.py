@@ -43,7 +43,6 @@ def get_deepseek_config() -> Dict[str, Any]:
         "thinking_mode": {
             "enabled": thinking.get("enabled", True),
             "reasoning_effort": thinking.get("effort", "max"),
-            "thinking_budget": thinking.get("budget_tokens", 32000),
             "reasoning_content": {"enabled": True},
         },
         "caching": {
@@ -54,6 +53,12 @@ def get_deepseek_config() -> Dict[str, Any]:
         "thinking_analytics": caching.get("thinking_analytics", {}) or {},
         "context_window": 1_000_000,
     }
+
+
+def get_websearch_config() -> Dict[str, Any]:
+    """The `translation.deepseek.web_search` block (Search & Fetch server tool)."""
+    translator_cfg = get_config_section("translation").get("deepseek", {}) or {}
+    return translator_cfg.get("web_search", {}) or {}
 
 
 def get_conversation_config() -> Dict[str, Any]:

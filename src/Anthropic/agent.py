@@ -49,9 +49,15 @@ from src.Anthropic.client import (
 )
 from src.Anthropic.response import sanitize_replayable_block
 from src.Deepseek.common.atomic_io import atomic_write_json, atomic_write_text
+from src.Deepseek.common.refusal_guard import (
+    REFUSAL_REASON_PREFIX,
+    REFUSED_STATUS,
+    apply_refusal,
+    detect_refusal,
+)
 from src.Deepseek.common.chapter_signals import (
-    HIGH_RISK_SIGNALS,
     build_chapter_signal_guidance,
+    chapter_qualifies_for_tools,
     parse_chapter_signals,
 )
 from src.Deepseek.common.config import PIPELINE_ROOT, WORK_DIR, get_safety_fallback_config
@@ -67,9 +73,11 @@ from src.Deepseek.common.llm_types import LLMTermination
 from src.Deepseek.common.structural_fidelity import (
     DEFAULT_RATIO_TOLERANCE,
     length_ratio,
+    parse_chapter_titles,
+    structural_blocking_reasons,
     structural_report,
 )
-from src.Deepseek.common.safety_fallback import fallback_translate_chapter
+from src.Deepseek.common.safety_fallback import fallback_prose_refusal, fallback_translate_chapter
 from src.Deepseek.common.token_telemetry import cost_breakdown_usd, log_call
 from src.Deepseek.translator.config import get_thinking_log_config
 from src.Deepseek.translator.thinking_output import merge_thinking_log, sanitize_chapter_output
@@ -130,6 +138,7 @@ class AnthropicTranslator:
         self._anchors = merge_bible_anchors(
             parse_anchors(context_xml), self._series_bible_anchors_path()
         )
+        self._chapter_titles = parse_chapter_titles(context_xml)
         if self._anchors:
             logger.info(
                 "[ANTHROPIC-ANCHORS] %d verbatim anchor(s) loaded for %s",
@@ -212,13 +221,9 @@ class AnthropicTranslator:
         chapter_signals.py today). Every other HIGH_RISK_SIGNALS member
         requires EPS WARM/HOT alongside it -- AND logic, not OR.
         """
-        record = self._chapter_signals.get(chapter_id) or {}
-        signals = record.get("signals") or []
-        names = {str(s.get("name") or "") for s in signals if isinstance(s, dict)}
-        if "subculture_reference" in names:
-            return True
-        band = str(eps_band or "").upper()
-        return band in ("WARM", "HOT") and bool(names & HIGH_RISK_SIGNALS)
+        # Body lives in chapter_signals so the DeepSeek route gates its
+        # web_search on the identical rule.
+        return chapter_qualifies_for_tools(self._chapter_signals.get(chapter_id), eps_band)
 
     def _resolve_pauses(
         self,
@@ -465,7 +470,8 @@ class AnthropicTranslator:
             else []
         )
         structural_rows = structural_report(
-            jp_source, en_text, self._peer_length_ratios(chapter_id), tolerance=tolerance
+            jp_source, en_text, self._peer_length_ratios(chapter_id), tolerance=tolerance,
+            title_en=self._chapter_titles.get(chapter_id),
         )
 
         path = self.work_dir / ".context" / "anchor_reconciliation.json"
@@ -503,17 +509,12 @@ class AnthropicTranslator:
         # warnings scroll past; this survives the run.
         self._write_anchor_warnings(existing.get("chapters") or {})
 
+        for detail in structural_blocking_reasons(structural_rows):
+            logger.error("[ANTHROPIC-FIDELITY] %s: %s", chapter_id, detail)
+            if "structural" in block_on:
+                blocking.append(detail)
         for row in structural_rows:
-            status = str(row.get("status") or "")
-            if row.get("check") == "illustration_parity" and status == "mismatch":
-                detail = (
-                    f"illustration parity: source has {row.get('jp_count')}, output has "
-                    f"{row.get('en_count')}; missing={row.get('missing')} unexpected={row.get('unexpected')}"
-                )
-                logger.error("[ANTHROPIC-FIDELITY] %s: %s", chapter_id, detail)
-                if "structural" in block_on:
-                    blocking.append(detail)
-            elif row.get("check") == "length_ratio" and status == "outlier":
+            if row.get("check") == "length_ratio" and str(row.get("status") or "") == "outlier":
                 # Advisory only, never blocking: translation density genuinely
                 # varies with a chapter's dialogue-to-narration mix, and a
                 # two-line omission cannot move this ratio at all (measured on
@@ -525,6 +526,8 @@ class AnthropicTranslator:
                     "(ratio=%s, median=%s, deviation=%s) — worth a look, not blocking",
                     chapter_id, row.get("ratio"), row.get("median"), row.get("deviation"),
                 )
+            elif row.get("check") == "output_shape" and row.get("warnings"):
+                logger.warning("[ANTHROPIC-FIDELITY] %s: %s — not blocking", chapter_id, "; ".join(row["warnings"]))
 
         if blocking and not gate_enabled:
             logger.warning(
@@ -817,7 +820,17 @@ class AnthropicTranslator:
             advisor_texts=advisor_texts,
             thinking_blocks=_thinking_tally(chapter_responses),
         )
-        if manager is not None:
+        # A prose refusal is a well-formed assistant turn, so nothing downstream
+        # would stop it from being replayed into every later chapter as if it
+        # were this chapter's translation. Not committed; the caller records it.
+        fallback_text = fallback_prose_refusal(
+            text=text, jp_source=jp_source, work_dir=self.work_dir,
+            volume_id=self.volume_id, chapter_path=chapter_path,
+            chapter_id=chapter_id, source_provider="Anthropic",
+        )
+        if fallback_text is not None:
+            return fallback_text
+        if manager is not None and detect_refusal(text, jp_chars=len(jp_source)) is None:
             manager.commit(
                 chapter_id=chapter_id,
                 user_message=chapter_user_message,
@@ -1044,6 +1057,18 @@ class AnthropicTranslator:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         text = self._reinject_illustrations(chapter_id, text)
         output_path.write_text(text, encoding="utf-8")
+        refusal = detect_refusal(text, jp_chars=len(chapter_path.read_text(encoding="utf-8")))
+        if refusal:
+            # Kept on disk (the file is the second detection tier), but never
+            # stamped completed and never offered again by a plain run: the
+            # model will say the same thing at the same price.
+            logger.error(
+                "[ANTHROPIC-REFUSAL] %s: the model declined in prose (%s); written to %s, "
+                "marked refused. Plain runs skip it; use retry-refused to try again.",
+                chapter_id, refusal, output_path,
+            )
+            _update_manifest_after_translation(self.work_dir, set(), {chapter_id: refusal})
+            return output_path
         blocking = self._check_chapter_fidelity(chapter_id, text)
         if blocking:
             # The text stays on disk so it can be inspected and diffed, but the
@@ -1558,6 +1583,19 @@ class AnthropicTranslator:
                 # #advisor-resume-N label; logging it again here would count
                 # the same spend twice.
                 self._log_usage(chapter_id, response)
+            refusal = detect_refusal(text, jp_chars=len(path.read_text(encoding="utf-8")))
+            if refusal:
+                # Same discipline as a failed fidelity gate -- kept on disk,
+                # out of `written`, out of the ledger -- but recorded as
+                # refused so no plain run pays for the same apology again.
+                refused_path, _ = self._write_chapter(chapter_id, text)
+                unfinished[chapter_id] = refusal
+                logger.error(
+                    "[ANTHROPIC-REFUSAL] %s: the model declined in prose (%s); written to %s, "
+                    "marked refused and NOT committed to the ledger.",
+                    chapter_id, refusal, refused_path,
+                )
+                continue
             output_path, blocking = self._write_chapter(chapter_id, text)
             if blocking:
                 # Not entered in `written`, so _finish_batch_run never stamps it
@@ -1814,16 +1852,24 @@ def _update_manifest_after_translation(
         if stem in translated_stems:
             entry["translation_status"] = "completed"
             entry.pop("last_failure", None)
+            entry.pop("refusal", None)
         elif stem in blocked:
+            if str(blocked[stem]).startswith(REFUSAL_REASON_PREFIX):
+                # Neither "blocked" (a rendering that failed a gate) nor
+                # "pending" (never attempted): the model said no.
+                apply_refusal(entry, blocked[stem])
+                continue
             rendered = (Path(work_dir) / "EN" / (stem + "_EN.md")).exists()
             entry["translation_status"] = "blocked" if rendered else "pending"
             entry["last_failure"] = blocked[stem]
     completed = sum(1 for entry in chapters if isinstance(entry, dict) and entry.get("translation_status") == "completed")
+    refused = sum(1 for entry in chapters if isinstance(entry, dict) and entry.get("translation_status") == REFUSED_STATUS)
     manifest.setdefault("pipeline_state", {})["translator"] = {
         "status": "completed" if chapters and completed == len(chapters) else "in_progress",
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "chapters_completed": completed,
         "chapters_total": len(chapters),
+        **({"chapters_refused": refused} if refused else {}),
     }
     atomic_write_json(path, manifest)
 
@@ -1868,6 +1914,7 @@ def reconcile_manifest_from_disk(work_dir: Path) -> Dict[str, str]:
     except OSError:
         context_xml = ""
     anchors = parse_anchors(context_xml)
+    titles = parse_chapter_titles(context_xml)
 
     cfg = get_anthropic_fidelity_config()
     block_on = {
@@ -1905,6 +1952,13 @@ def reconcile_manifest_from_disk(work_dir: Path) -> Dict[str, str]:
         if stem not in pairs:
             continue  # nothing rendered; "pending" is already the honest word
         jp_source, en_text = pairs[stem]
+        refusal = detect_refusal(en_text, jp_chars=len(jp_source))
+        if refusal:
+            # An apology is not a rendering. Replaying the fidelity gate on it
+            # would only produce a misleading "length outlier" verdict.
+            apply_refusal(entry, refusal)
+            still_blocked[stem] = refusal
+            continue
         peers = [
             ratio
             for other, (other_jp, other_en) in pairs.items()
@@ -1921,13 +1975,9 @@ def reconcile_manifest_from_disk(work_dir: Path) -> Dict[str, str]:
             and str(row.get("status")) in block_on
         ]
         if "structural" in block_on:
-            reasons.extend(
-                "illustration parity: source %s, output %s"
-                % (row.get("jp_count"), row.get("en_count"))
-                for row in structural_report(jp_source, en_text, peers, tolerance=tolerance)
-                if row.get("check") == "illustration_parity"
-                and str(row.get("status")) == "mismatch"
-            )
+            reasons.extend(structural_blocking_reasons(
+                structural_report(jp_source, en_text, peers, tolerance=tolerance, title_en=titles.get(stem))
+            ))
         if reasons:
             entry["translation_status"] = "blocked"
             entry["last_failure"] = "; ".join(reasons)
@@ -1943,11 +1993,16 @@ def reconcile_manifest_from_disk(work_dir: Path) -> Dict[str, str]:
     completed = sum(
         1 for entry in chapters if isinstance(entry, dict) and entry.get("translation_status") == "completed"
     )
+    refused_now = [
+        entry for entry in chapters
+        if isinstance(entry, dict) and entry.get("translation_status") == REFUSED_STATUS
+    ]
     manifest.setdefault("pipeline_state", {})["translator"] = {
         "status": "completed" if chapters and completed == len(chapters) else "in_progress",
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "chapters_completed": completed,
         "chapters_total": len(chapters),
+        **({"chapters_refused": len(refused_now)} if refused_now else {}),
     }
     atomic_write_json(path, manifest)
     if healed:
@@ -1963,7 +2018,15 @@ def reconcile_manifest_from_disk(work_dir: Path) -> Dict[str, str]:
         )
     return still_blocked
 
-def _filter_completed_chapters(work_dir: Path, chapter_files: List[Path]) -> List[Path]:
+def _filter_completed_chapters(
+    work_dir: Path, chapter_files: List[Path], *, include_refused: bool = False
+) -> List[Path]:
+    """Drop chapters a run has no business paying for again.
+
+    "completed" is always dropped. "refused" is dropped too unless the caller
+    named chapters explicitly (``include_refused``): a plain run that re-offered
+    a refusal would buy the same apology on every invocation.
+    """
     path = Path(work_dir) / "manifest.json"
     if not path.exists():
         return chapter_files
@@ -1971,12 +2034,25 @@ def _filter_completed_chapters(work_dir: Path, chapter_files: List[Path]) -> Lis
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return chapter_files
-    completed = {
+    skipped = {"completed"} if include_refused else {"completed", REFUSED_STATUS}
+    done = {
         Path(str(entry.get("source_file", ""))).stem
         for entry in manifest.get("chapters", [])
-        if isinstance(entry, dict) and entry.get("translation_status") == "completed"
+        if isinstance(entry, dict) and entry.get("translation_status") in skipped
     }
-    return [path for path in chapter_files if path.stem not in completed]
+    held_back = [p.stem for p in chapter_files if p.stem in done and not include_refused]
+    refused_held = [
+        Path(str(entry.get("source_file", ""))).stem
+        for entry in manifest.get("chapters", [])
+        if isinstance(entry, dict) and entry.get("translation_status") == REFUSED_STATUS
+        and Path(str(entry.get("source_file", ""))).stem in held_back
+    ]
+    if refused_held:
+        logger.warning(
+            "[ANTHROPIC-REFUSAL] skipping %d refused chapter(s): %s. Run retry-refused to try them again.",
+            len(refused_held), ", ".join(sorted(refused_held)),
+        )
+    return [path for path in chapter_files if path.stem not in done]
 
 
 def translate_volume(
@@ -1995,7 +2071,7 @@ def translate_volume(
         chapter_files = [path for path in chapter_files if path.stem in wanted or path.stem.split("_")[-1] in wanted]
     if not dry_run:
         reconcile_manifest_from_disk(work_dir)
-        chapter_files = _filter_completed_chapters(work_dir, chapter_files)
+        chapter_files = _filter_completed_chapters(work_dir, chapter_files, include_refused=bool(chapters))
     translator = AnthropicTranslator(work_dir, volume_id, thinking_log_enabled=thinking_log_enabled, dry_run=dry_run)
     batch_cfg = translator._config.get("batch", {}) or {}
     if bool(batch_cfg.get("enabled", False)) and not dry_run:

@@ -44,6 +44,22 @@ HIGH_RISK_SIGNALS = frozenset(_HIGH_RISK_SIGNALS)
 _SEVERITIES = {"low", "medium", "high", "critical"}
 
 
+def chapter_qualifies_for_tools(record: Optional[Dict[str, Any]], eps_band: str) -> bool:
+    """Per-chapter economic gate for server tools (advisor, web_search).
+
+    Shared by the Anthropic and DeepSeek routes so "this chapter carries real
+    risk" means one thing. subculture_reference qualifies on its own; every
+    other HIGH_RISK_SIGNALS member needs EPS WARM/HOT alongside it -- AND, not
+    OR. EPS band alone never qualifies.
+    """
+    signals = (record or {}).get("signals") or []
+    names = {str(s.get("name") or "") for s in signals if isinstance(s, dict)}
+    if "subculture_reference" in names:
+        return True
+    band = str(eps_band or "").upper()
+    return band in ("WARM", "HOT") and bool(names & HIGH_RISK_SIGNALS)
+
+
 def parse_chapter_signals(context_xml: Optional[str]) -> Dict[str, Dict[str, Any]]:
     """Return normalized chapter signal records from the shared XML contract.
 

@@ -139,15 +139,127 @@ def check_length_ratio(
     }
 
 
+# Output shape. Motivating case, volume db2f34 CHAPTER_13 (gemini-4-argon): the
+# answer carried English planning text before the chapter, a code fence and a
+# self-review after it, then the whole chapter again with its H1 welded onto the
+# end of a sentence -- 64.8 % of the file was not translation, yet every anchor
+# held and the illustration count matched. Unlike the length ratio, every rule
+# below tests a hard output contract (one H1 = `# ` + title_en on the first
+# line, nothing else around the chapter), so a hit is a defect, not a hunch,
+# and it blocks.
+_H1_LINE_RE = re.compile(r"(?m)^#(?!#)[ \t]+\S")
+# A heading welded onto the previous sentence. Only after sentence-closing
+# punctuation, so prose such as "written in C# over a weekend" never counts.
+_H1_GLUED_RE = re.compile(r"(?<=[.!?…”’)\]])#(?!#)[ \t]+\S")
+_CODE_FENCE_RE = re.compile(r"(?m)^[ \t]*(```|~~~)")
+# A duplicated body is a long run of consecutive paragraphs that recurs in the
+# same order. Measured across 371 chapters on disk: the longest legitimate run
+# (refrains, re-told passages, repeated silent beats) was 4 paragraphs; the
+# db2f34 CH13 duplicate was 122. Scattered repeats of single paragraphs, which
+# sources do use, never count.
+_DUPLICATE_RUN_MIN = 12
+_RUN_SEED_MIN_CHARS = 20
+
+
+def _longest_repeated_run(paragraphs: Sequence[str]) -> int:
+    positions: Dict[str, List[int]] = {}
+    for index, para in enumerate(paragraphs):
+        if len(para) >= _RUN_SEED_MIN_CHARS:
+            positions.setdefault(para, []).append(index)
+    best = 0
+    total = len(paragraphs)
+    for indexes in positions.values():
+        for a, first in enumerate(indexes):
+            for second in indexes[a + 1:]:
+                run = 0
+                while second + run < total and first + run < second and paragraphs[first + run] == paragraphs[second + run]:
+                    run += 1
+                best = max(best, run)
+    return best
+
+
+def check_output_shape(en_text: str, title_en: Optional[str] = None) -> Dict[str, object]:
+    """The chapter is the translation and nothing else.
+
+    ``problems`` block: no H1 first, H1 count other than one (a heading welded
+    onto a sentence counts), a code fence, a duplicated body. ``warnings`` do
+    not: with *title_en*, a first line other than ``# `` + title_en (usually an
+    added "Chapter N:" label) is a cosmetic breach that a paid re-translation
+    is the wrong price for. Without a title (no context entry, or a pending
+    one) only the structural rules apply.
+    """
+    text = (en_text or "").replace("\r\n", "\n")
+    problems: List[str] = []
+    warnings: List[str] = []
+    lines = [line for line in text.split("\n") if line.strip()]
+    first = lines[0].rstrip() if lines else ""
+    if not _H1_LINE_RE.match(first):
+        problems.append("content before the H1 (first non-blank line is not a heading)")
+    elif title_en and first != f"# {title_en}":
+        warnings.append(f"first line is not '# ' + title_en ({first[:80]!r})")
+    h1_total = len(_H1_LINE_RE.findall(text)) + len(_H1_GLUED_RE.findall(text))
+    if h1_total != 1:
+        problems.append(f"{h1_total} H1 headings (exactly one required)")
+    if _CODE_FENCE_RE.search(text):
+        problems.append("code fence in chapter output")
+    paragraphs = [para.strip() for para in text.split("\n\n") if para.strip()]
+    run = _longest_repeated_run(paragraphs)
+    if run >= _DUPLICATE_RUN_MIN:
+        problems.append(f"{run} consecutive paragraphs repeated verbatim (duplicated body)")
+    return {
+        "check": "output_shape",
+        "status": "mismatch" if problems else "confirmed",
+        "problems": problems,
+        "warnings": warnings,
+    }
+
+
+def parse_chapter_titles(context_xml: str) -> Dict[str, str]:
+    """``chapter_titles_en`` → {chapter id: title_en}; pending or empty entries
+    are omitted, so callers fall back to the title-less shape check."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(context_xml or "")
+    except ET.ParseError:
+        return {}
+    titles: Dict[str, str] = {}
+    for node in root.iter("chapter_title"):
+        chapter_id = (node.get("id") or "").strip()
+        title = (node.findtext("title_en") or "").strip()
+        if chapter_id and title and title.lower() != "pending":
+            titles[chapter_id] = title
+    return titles
+
+
+def structural_blocking_reasons(rows: Sequence[Dict[str, object]]) -> List[str]:
+    """Blocking reasons from structural rows. Illustration parity and output
+    shape block; the length ratio stays advisory (see check_length_ratio)."""
+    reasons: List[str] = []
+    for row in rows:
+        if str(row.get("status") or "") != "mismatch":
+            continue
+        if row.get("check") == "illustration_parity":
+            reasons.append(
+                f"illustration parity: source has {row.get('jp_count')}, output has {row.get('en_count')}; "
+                f"missing={row.get('missing')} unexpected={row.get('unexpected')}"
+            )
+        elif row.get("check") == "output_shape":
+            reasons.append("output shape: " + "; ".join(str(p) for p in (row.get("problems") or [])))
+    return reasons
+
+
 def structural_report(
     jp_source: str,
     en_text: str,
     peer_ratios: Sequence[float] = (),
     *,
     tolerance: float = DEFAULT_RATIO_TOLERANCE,
+    title_en: Optional[str] = None,
 ) -> List[Dict[str, object]]:
     """Every structural check for one chapter, as reportable rows."""
     return [
         check_illustration_parity(jp_source, en_text),
         check_length_ratio(jp_source, en_text, peer_ratios, tolerance=tolerance),
+        check_output_shape(en_text, title_en=title_en),
     ]

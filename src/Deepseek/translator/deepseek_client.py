@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.Deepseek.common.llm_types import LLMApiFamily, LLMContentBlock, LLMResponse, LLMUsage
+from src.Deepseek.common.token_telemetry import DEEPSEEK_WEB_SEARCH_USD_PER_1K
 from src.Deepseek.translator.deepseek_conversation import DeepSeekConversationManager
 from src.Deepseek.translator.thinking_output import split_analysis_prelude_from_output
 
@@ -113,6 +114,9 @@ class DeepSeekTurnResult:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    # usage.server_tool_use.tool_search: searches that returned a result, the
+    # count DeepSeek bills. web_search_requests (attempts) is not billed.
+    web_searches: int = 0
     audit_phase: str = "translation_turn"
 
 
@@ -137,6 +141,7 @@ class DeepSeekClient:
         base_url: Optional[str] = None,
         api_key_env: Optional[str] = None,
         thinking: bool = True,
+        reasoning_effort: Optional[str] = None,
     ):
         try:
             import anthropic as _anthropic_mod
@@ -185,15 +190,16 @@ class DeepSeekClient:
         thinking_cfg = ds_cfg.get("thinking_mode", {}) or {}
         self._thinking_enabled = bool(thinking and thinking_cfg.get("enabled", True))
         self._reasoning_effort = str(
-            thinking_cfg.get("reasoning_effort")
+            reasoning_effort
+            or thinking_cfg.get("reasoning_effort")
             or ((thinking_cfg.get("output_config") or {}).get("effort"))
             or "max"
         ).strip().lower()
-        self._thinking_budget = int(
-            thinking_cfg.get("thinking_budget", 32000)
-        )
         reasoning_content_cfg = thinking_cfg.get("reasoning_content", {}) or {}
         self._reasoning_content_enabled = bool(reasoning_content_cfg.get("enabled", True))
+
+        from src.Deepseek.translator.config import get_websearch_config
+        self._websearch_cfg = get_websearch_config() or {}
 
         caching_cfg = ds_cfg.get("caching", {}) or {}
         self.enable_caching = bool(enable_caching and caching_cfg.get("enabled", True))
@@ -494,11 +500,20 @@ class DeepSeekClient:
         tool_handlers: Optional[Dict[str, Any]] = None,
         retrospective_anchor: Optional[str] = None,
         dry_run: bool = False,
+        websearch_enable: Optional[bool] = None,
     ) -> LLMResponse:
         """
         Generate content via DeepSeek API (Anthropic-compatible endpoint).
 
         Returns an LLMResponse for the shared ChapterProcessor contract.
+
+        websearch_enable narrows translation.deepseek.web_search for THIS call
+        (None = follow config). It can switch search off, never on. When search
+        is enabled in config the tool is DECLARED on every call regardless, and
+        this flag only flips tool_choice between auto and none: the tool schema
+        sits in the cached prefix and the conversation ledger records a cache
+        reset whenever the tools hash moves, so adding and dropping the tool
+        per chapter would cost a reset on every flip.
 
         dry_run=True guarantees zero network calls, full stop — not just
         skipping the translation turn itself. That's why the conversation
@@ -570,6 +585,31 @@ class DeepSeekClient:
             )
             tool_mode_active = bool(declare_tool)
 
+        # ── Search & Fetch server tool (DeepSeek-V4.1-Flash-1017 era) ──────────
+        # DeepSeek's /anthropic endpoint runs web_search server-side: the
+        # response carries server_tool_use + web_search_tool_result blocks and
+        # the client never executes anything. Only type/name/max_uses are sent;
+        # allowed_domains / blocked_domains / user_location are undocumented on
+        # this endpoint (api-docs.deepseek.com/guides/anthropic_api, 2026-11-10).
+        websearch_cfg = self._websearch_cfg
+        websearch_declared = bool(websearch_cfg.get("enabled", False))
+        if websearch_declared:
+            enabled_tools.append({
+                "type": str(websearch_cfg.get("type", "web_search_20250305")),
+                "name": "web_search",
+                "max_uses": int(websearch_cfg.get("max_uses", 5) or 5),
+            })
+        client_tools_present = any(not t.get("type") for t in enabled_tools)
+        websearch_live = websearch_declared and websearch_enable is not False
+        if websearch_live and client_tools_present:
+            # tool_choice auto would also free the model to call a client tool,
+            # and this single-turn path has no tool_result loop to answer it.
+            logger.warning(
+                "[DEEPSEEK-WEBSEARCH] client tools present alongside web_search; "
+                "keeping tool_choice none, so search is off for this call"
+            )
+            websearch_live = False
+
         messages: List[Dict[str, Any]] = [{"role": "user", "content": prompt}]
         conversation_telemetry: Dict[str, Any] = {"enabled": False}
         checkpoint_usage: Optional[Dict[str, Any]] = None
@@ -602,18 +642,23 @@ class DeepSeekClient:
         if manager is not None and manager.metadata_user_id:
             kwargs["metadata"] = {"user_id": manager.metadata_user_id}
 
-        # DeepSeek thinking: always "enabled" when configured, budget_tokens locked to
-        # providers.yaml value (default 32000), output_config.effort=max.
-        # Do NOT include temperature when thinking is enabled (errors in DeepSeek).
+        # DeepSeek ignores budget_tokens, so none is sent; output_config.effort is
+        # the only depth control it honors. Thinking is on by default server-side,
+        # so "off" has to be an explicit type:disabled — omitting the field
+        # would leave it on. Temperature has no effect while thinking.
+        kwargs["thinking"] = {"type": "enabled" if self._thinking_enabled else "disabled"}
         if self._thinking_enabled:
-            kwargs["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": self._thinking_budget,
-            }
             kwargs["output_config"] = {"effort": self._reasoning_effort or "max"}
             kwargs.pop("temperature", None)
         else:
             kwargs["temperature"] = temperature
+
+        # tool_choice none disables tool calling even with tools declared, so
+        # it is the per-chapter "search off" switch. auto is valid in thinking
+        # mode on this endpoint; only a named {"type":"tool"} is a 400 there.
+        if enabled_tools:
+            kwargs["tools"] = enabled_tools
+        kwargs["tool_choice"] = {"type": "auto"} if websearch_live else {"type": "none"}
 
         if dry_run:
             # kwargs is the exact payload messages.stream(**kwargs) would have
@@ -660,11 +705,10 @@ class DeepSeekClient:
             structural_constraints: List[Any] = []
             current_messages: List[Dict[str, Any]] = list(messages)
 
-            # ── Single-turn generation (no tools — DeepSeek does not support tool_choice with thinking) ──
+            # ── Single-turn generation ──
+            # tools / tool_choice were set on kwargs above so the dry-run payload
+            # shows them too. Client tools never get a tool_result loop here.
             turn_kwargs = dict(kwargs)
-            if enabled_tools:
-                turn_kwargs["tools"] = enabled_tools
-            turn_kwargs["tool_choice"] = {"type": "none"}
 
             turn_result = self._run_turn(turn_kwargs=turn_kwargs)
             text_parts.extend(turn_result.text_parts)
@@ -709,6 +753,13 @@ class DeepSeekClient:
                 cache_read_tokens=int(t.cache_read_tokens),
                 cache_creation_tokens=0,
             )
+            # Search is a flat per-request fee beside the token tariff.
+            if t.web_searches:
+                search_cost = t.web_searches * DEEPSEEK_WEB_SEARCH_USD_PER_1K / 1000
+                t_cost = dict(t_cost)
+                t_cost["web_searches"] = int(t.web_searches)
+                t_cost["web_search_cost_usd"] = round(search_cost, 8)
+                t_cost["total_cost_usd"] = round(float(t_cost.get("total_cost_usd", 0)) + search_cost, 8)
             t._cost_breakdown = t_cost
 
         total_input_cost = sum(float(getattr(t, "_cost_breakdown", {}).get("input_cost_usd", 0)) for t in turn_records)
@@ -716,6 +767,13 @@ class DeepSeekClient:
         total_cache_read_cost = sum(float(getattr(t, "_cost_breakdown", {}).get("cache_read_cost_usd", 0)) for t in turn_records)
         total_cache_creation_cost = sum(float(getattr(t, "_cost_breakdown", {}).get("cache_creation_cost_usd", 0)) for t in turn_records)
         total_cost = sum(float(getattr(t, "_cost_breakdown", {}).get("total_cost_usd", 0)) for t in turn_records)
+        total_web_searches = sum(int(t.web_searches) for t in turn_records)
+        total_web_search_cost = sum(float(getattr(t, "_cost_breakdown", {}).get("web_search_cost_usd", 0)) for t in turn_records)
+        if total_web_searches:
+            logger.info(
+                "[DEEPSEEK-WEBSEARCH] %d billable search(es) this call ($%.6f)",
+                total_web_searches, total_web_search_cost,
+            )
 
         # ── Optimization 4: Cache efficiency analytics ──────────────────────
         cache_denominator = cache_read_tokens + cache_miss_tokens
@@ -822,6 +880,8 @@ class DeepSeekClient:
                 "output_cost_usd": round(total_output_cost, 8),
                 "cache_read_cost_usd": round(total_cache_read_cost, 8),
                 "cache_creation_cost_usd": round(total_cache_creation_cost, 8),
+                "web_searches": int(total_web_searches),
+                "web_search_cost_usd": round(total_web_search_cost, 8),
                 "total_cost_usd": round(total_cost, 8),
             },
             "batch_pricing": False,
@@ -972,14 +1032,8 @@ class DeepSeekClient:
         manager = self._conversation_manager
         if manager is not None and manager.metadata_user_id:
             kwargs["metadata"] = {"user_id": manager.metadata_user_id}
+        kwargs["thinking"] = {"type": "enabled" if self._thinking_enabled else "disabled"}
         if self._thinking_enabled:
-            kwargs["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": min(
-                    self._thinking_budget,
-                    max(1024, int(max_output_tokens) // 2),
-                ),
-            }
             kwargs["output_config"] = {"effort": self._reasoning_effort or "max"}
         result = self._run_turn(turn_kwargs=kwargs)
         self._last_request_time = time.time()
@@ -1189,13 +1243,75 @@ class DeepSeekClient:
             total_input = raw_input  # already includes hits
             cache_miss = max(0, total_input - cache_read)
 
+        # Present only on a turn that attempted a search; streaming carries it
+        # on the final message_delta usage, which get_final_message() folds in.
+        # tool_search is DeepSeek's own field; if an SDK ever strips it, fall
+        # back to web_search_requests (attempts, an upper bound) -- a ledger
+        # that guesses low is the one nobody audits.
+        server_tool_use = getattr(usage, "server_tool_use", None)
+        if isinstance(server_tool_use, dict):
+            web_searches = server_tool_use.get("tool_search")
+            if web_searches is None:
+                web_searches = server_tool_use.get("web_search_requests")
+        else:
+            web_searches = getattr(server_tool_use, "tool_search", None)
+            if web_searches is None:
+                web_searches = getattr(server_tool_use, "web_search_requests", None)
+
         return {
             "input_tokens": total_input,
             "output_tokens": output_tokens,
             "cache_read_tokens": cache_read,
             "cache_write_tokens": cache_write,
             "cache_creation_tokens": cache_miss,
+            "web_searches": int(web_searches or 0),
         }
+
+    @staticmethod
+    def _visible_text_parts(final: Any, streamed_parts: List[str]) -> List[str]:
+        """Drop a text block that immediately precedes a server_tool_use call.
+
+        That block is the model announcing its search ("Let me check..."), not
+        chapter prose; the streamed text_delta list cannot tell the two apart,
+        so a turn that searched is rebuilt from the final content array. Same
+        filter, same reason, as src/Anthropic/response.py. A turn with no
+        server_tool_use returns the streamed parts untouched.
+        """
+        content = list(getattr(final, "content", None) or [])
+
+        def _btype(block: Any) -> Any:
+            return block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+
+        if not any(_btype(b) == "server_tool_use" for b in content):
+            return streamed_parts
+        kept: List[str] = []
+        dropped = 0
+        for i, block in enumerate(content):
+            if _btype(block) != "text":
+                continue
+            if i + 1 < len(content) and _btype(content[i + 1]) == "server_tool_use":
+                dropped += 1
+                continue
+            text = block.get("text") if isinstance(block, dict) else getattr(block, "text", "")
+            kept.append(str(text or ""))
+        if dropped:
+            logger.warning(
+                "[DEEPSEEK-WEBSEARCH] %d text block(s) immediately precede a search call; "
+                "excluded from the chapter as pre-search narration",
+                dropped,
+            )
+        return kept
+
+    @staticmethod
+    def _warn_on_pause_turn(finish_reason: str) -> None:
+        # DeepSeek documents the search as run-and-continue within one response
+        # and never mentions pause_turn; if it ever appears, say so loudly
+        # rather than ship a half chapter silently.
+        if str(finish_reason or "") == "pause_turn":
+            logger.warning(
+                "[DEEPSEEK-WEBSEARCH] stop_reason=pause_turn -- undocumented on DeepSeek; "
+                "this route has no resume loop for it, so the chapter may be incomplete"
+            )
 
     # ══════════════════════════════════════════════════════════════════════════
     # Internal: Run a single streaming turn
@@ -1232,6 +1348,8 @@ class DeepSeekClient:
                 final = stream.get_final_message()
                 finish_reason = getattr(final, "stop_reason", None) or "end_turn"
 
+            text_parts = self._visible_text_parts(final, text_parts)
+            self._warn_on_pause_turn(finish_reason)
             usage = getattr(final, "usage", None)
             _u = self._extract_usage_tokens(usage)
 
@@ -1244,6 +1362,7 @@ class DeepSeekClient:
                 output_tokens=_u["output_tokens"],
                 cache_read_tokens=_u["cache_read_tokens"],
                 cache_creation_tokens=_u["cache_creation_tokens"],
+                web_searches=_u["web_searches"],
             )
         except Exception as e:
             logger.error("[DEEPSEEK-TURN] Stream failure: %s", e)
@@ -1264,6 +1383,8 @@ class DeepSeekClient:
 
                 final = response
                 finish_reason = getattr(response, "stop_reason", None) or "end_turn"
+                text_parts = self._visible_text_parts(final, text_parts)
+                self._warn_on_pause_turn(finish_reason)
                 usage = getattr(response, "usage", None)
                 _u = self._extract_usage_tokens(usage)
                 input_tokens = _u["input_tokens"]
@@ -1280,6 +1401,7 @@ class DeepSeekClient:
                     output_tokens=output_tokens,
                     cache_read_tokens=cached_tokens,
                     cache_creation_tokens=cache_creation_tokens_int,
+                    web_searches=_u["web_searches"],
                 )
             except Exception as fe:
                 logger.error("[DEEPSEEK-TURN] Non-streaming fallback also failed: %s", fe)

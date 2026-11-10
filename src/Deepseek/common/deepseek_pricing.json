@@ -1,19 +1,34 @@
 {
   "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+  "verified": "2026-10-23",
   "unit": "USD per 1M tokens",
-  "peak_utc_windows": [],
+  "peak_utc_windows": [[1, 4], [6, 10]],
+  "peak_iso_weekdays": [1, 2, 3, 4, 5],
+  "peak_note": "Peak runs Mon-Fri UTC excluding Chinese public holidays; holidays are not modelled, so a holiday run is over-estimated at the peak rate.",
+  "model_aliases": {
+    "deepseek-v4-flash": "deepseek-flash",
+    "deepseek-v4-flash-vision-exp": "deepseek-flash"
+  },
   "model_display_names": {
-    "deepseek-v4-flash": "DeepSeek-V4-Flash-0731",
+    "deepseek-flash": "DeepSeek-V4.1-Flash-1017",
     "deepseek-v4-pro": "DeepSeek-V4-Pro-0813"
   },
+  "tool_pricing": {
+    "source": "https://api-docs.deepseek.com/guides/search/",
+    "verified": "2026-11-10",
+    "unit": "USD per 1,000 successful requests",
+    "search": 0.75,
+    "fetch": 0.75,
+    "note": "Billed only on HTTP 200 with a non-empty result; failures, empty results and timeouts are free. Server-tool searches over /anthropic report the billable count as usage.server_tool_use.tool_search."
+  },
   "models": {
-    "deepseek-v4-flash": {
-      "off_peak": {"cache_hit": 0.0028, "cache_miss": 0.14, "output": 0.28},
-      "peak": {"cache_hit": 0.0028, "cache_miss": 0.14, "output": 0.28}
+    "deepseek-flash": {
+      "off_peak": {"cache_hit": 0.003, "cache_miss": 0.15, "output": 0.6},
+      "peak": {"cache_hit": 0.006, "cache_miss": 0.3, "output": 1.2}
     },
     "deepseek-v4-pro": {
-      "off_peak": {"cache_hit": 0.003625, "cache_miss": 0.435, "output": 0.87},
-      "peak": {"cache_hit": 0.003625, "cache_miss": 0.435, "output": 0.87}
+      "off_peak": {"cache_hit": 0.022, "cache_miss": 0.66, "output": 1.98},
+      "peak": {"cache_hit": 0.044, "cache_miss": 1.32, "output": 3.96}
     }
   }
 }
