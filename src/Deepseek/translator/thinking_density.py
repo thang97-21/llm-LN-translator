@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 from xml.etree import ElementTree as ET
 
+from src.Deepseek.common.context_view import legacy_view
+
 # ══════════════════════════════════════════════════════════════════════════
 # Vocabulary — sourced live from each volume's own context.xml, never a
 # hardcoded cast list (every volume has a different one).
@@ -104,7 +106,7 @@ def _load_vocabulary(context_xml_path: Path) -> Tuple[List[str], List[str]]:
     """(block_names_present, character_canonical_names) read live from this
     volume's own context.xml."""
     try:
-        root = ET.fromstring(context_xml_path.read_text(encoding="utf-8"))
+        root = ET.fromstring(legacy_view(context_xml_path.read_text(encoding="utf-8")))
     except ET.ParseError as exc:
         raise ThinkingDensityError(f"context.xml at {context_xml_path} is malformed: {exc}") from exc
     blocks_present = [b for b in CONTEXT_XML_BLOCKS if root.find(b) is not None]

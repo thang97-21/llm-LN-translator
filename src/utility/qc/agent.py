@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Set
 from xml.etree import ElementTree as ET
 
 from src.Deepseek.common.config import WORK_DIR
+from src.Deepseek.common.context_view import legacy_view
 from src.Deepseek.common.refusal_guard import detect_refusal
 
 # Tries a real tokenizer for the token-sanity check; falls back to a
@@ -58,7 +59,7 @@ def _locked_names(context_xml_path: Path) -> Set[str]:
     if not context_xml_path.exists():
         return set()
     try:
-        root = ET.fromstring(context_xml_path.read_text(encoding="utf-8"))
+        root = ET.fromstring(legacy_view(context_xml_path.read_text(encoding="utf-8")))
     except ET.ParseError:
         return set()
 

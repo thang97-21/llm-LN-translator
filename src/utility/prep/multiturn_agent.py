@@ -42,12 +42,14 @@ from src.utility.prep.agent import (
     _finalize_and_write,
     _read_jp_chapters,
     _wrap_jp_chapters,
+    build_prep_shell,
     discover_series_bible,
 )
 from src.utility.prep.block_assembler import _replace_block, validate_cross_block_consistency
 from src.utility.prep.block_prompts import (
     MULTITURN_BLOCK_ORDER,
     _PRO_TASK_NOTE,
+    block_contract_signature,
     build_multiturn_system_prompt,
     build_multiturn_task_suffix,
 )
@@ -261,10 +263,22 @@ def _dump_failed_turn(artifacts_dir: Path, block_name: str, attempt: int, raw: s
     return path
 
 
+def _signature_path(artifact_path: Path) -> Path:
+    return artifact_path.with_suffix(".sha256")
+
+
+def _read_signature(artifact_path: Path) -> str:
+    try:
+        return _signature_path(artifact_path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def _reusable_artifact(
     artifacts_dir: Path,
     block_name: str,
     represented_chapter_ids: Sequence[str],
+    expected_signature: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """A prior run's artifact for this block, if it can safely be reused.
 
@@ -292,6 +306,10 @@ def _reusable_artifact(
     outcome than reusing it, and no different from what an uninterrupted run
     that compacted would have produced anyway.
 
+    ``expected_signature`` adds a third condition: the block was written under
+    the prep prompt in force now (see block_contract_signature). A block saved
+    with no signature predates the check and counts as out of date.
+
     Returns None whenever anything is off. Re-asking one block costs a single
     call; a wrong skip costs the volume's consistency.
     """
@@ -303,6 +321,14 @@ def _reusable_artifact(
         logger.info(
             "[PREP:multiturn] %s exists but is absent from the conversation history — "
             "re-running the turn so later blocks can still see it.",
+            path.name,
+        )
+        return None
+
+    if expected_signature is not None and _read_signature(path) != expected_signature:
+        logger.info(
+            "[PREP:multiturn] %s was written under a different prep prompt — re-running "
+            "this turn and every later one.",
             path.name,
         )
         return None
@@ -400,6 +426,7 @@ def run_multiturn_prep(
         raise PrepError(f"No context.xml at {context_path} — run extract first.")
 
     existing_context_xml = context_path.read_text(encoding="utf-8")
+    prep_shell = build_prep_shell(existing_context_xml)
     chapters = _read_jp_chapters(work_dir)
 
     prep_cfg = get_config_section("prep")
@@ -471,7 +498,7 @@ def run_multiturn_prep(
     )
 
     system_prompt = build_multiturn_system_prompt(
-        existing_context_xml=existing_context_xml,
+        existing_context_xml=prep_shell,
         jp_chapters_block=jp_chapters_block,
         bible_block=bible_block,
         web_search_block=web_search_block,
@@ -496,9 +523,10 @@ def run_multiturn_prep(
         # (That truncation is also what this guard eliminates at the root: with
         # completed blocks skipped, no early turn is recommitted, so a restart
         # no longer discards the turns that came after it.)
+        signature = block_contract_signature(block_name)
         if resume_completed:
             reusable = _reusable_artifact(
-                artifacts_dir, block_name, manager.represented_chapter_ids
+                artifacts_dir, block_name, manager.represented_chapter_ids, signature
             )
             if reusable is not None:
                 logger.info(
@@ -515,6 +543,13 @@ def run_multiturn_prep(
                     "output_tokens": 0,
                 })
                 continue
+
+        # Drop this block's old turn, and every later one, before asking again.
+        # commit_turn() would drop them only afterwards, so the request itself
+        # would still show the model its old answers as locked decisions.
+        for stale_name in MULTITURN_BLOCK_ORDER[index:]:
+            if manager.truncate_from(stale_name):
+                break
 
         extra_note = _PRO_TASK_NOTE if block_name == "name_map" else ""
         task_suffix = build_multiturn_task_suffix(block_name, extra_note=extra_note)
@@ -596,6 +631,7 @@ def run_multiturn_prep(
 
         artifact_path = artifacts_dir / f"{block_name}.json"
         atomic_write_text(artifact_path, json.dumps(node, ensure_ascii=False, indent=2))
+        atomic_write_text(_signature_path(artifact_path), signature)
         artifacts[block_name] = node
 
         manager.commit_turn(

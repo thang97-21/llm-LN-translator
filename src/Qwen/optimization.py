@@ -5,6 +5,8 @@ These are deliberately independent of DeepSeek DRDI/DOVB implementation.
 
 from typing import Any, Dict, List, Optional
 
+from src.Deepseek.common.voice_modes import describe_contraction_by_mode
+
 _EPS_GUIDANCE = {
     "HOT": "Spend maximum attention on subtext, emotional reversals, voice, and literary technique.",
     "WARM": "Prioritize character voice, emotional escalation, and natural dialogue rhythm.",
@@ -33,6 +35,9 @@ def build_voice_block(active_characters: Optional[List[Dict[str, Any]]], enabled
                 value = profile.get(key)
                 if value not in (None, "", [], {}):
                     lines.append(f"    <{key}>{value}</{key}>")
+            by_mode = describe_contraction_by_mode(profile)
+            if by_mode:
+                lines.append(f"    <contraction_by_mode>{by_mode}</contraction_by_mode>")
             lines.append("  </character>")
     lines.append("</qwen_voice_profiles>")
     return "\n".join(lines) if len(lines) > 2 else None

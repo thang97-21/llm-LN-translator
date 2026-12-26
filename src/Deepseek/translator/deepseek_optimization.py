@@ -18,7 +18,7 @@ features absent in the DeepSeek API:
      Async chapter processor for parallel translation when Anthropic
      Batch API is unavailable on the DeepSeek route.
 
-All methods are pure functions — no side effects, no imports beyond stdlib.
+All methods are pure functions — no side effects.
 """
 
 from __future__ import annotations
@@ -26,7 +26,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from xml.etree import ElementTree as ET
-from typing import Any, Dict, List, Optional
+from xml.sax.saxutils import quoteattr
+from typing import Any, Dict, List, Optional, Tuple
+
+from src.Deepseek.common.voice_modes import contraction_by_mode
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +121,26 @@ def get_reasoning_directive(
 # ══════════════════════════════════════════════════════════════════════════════
 
 
+# The rate prep writes for each named setting.
+_MODE_RATES: Dict[str, float] = {"held": 0.25, "mixed": 0.45, "open": 0.8}
+
+
+def _contraction_policy(rate: float) -> Tuple[str, str]:
+    """(policy label, rewrite rule) for a contraction rate."""
+    if rate <= 0.2:
+        return "NEVER_CONTRACT", "Rewrite all: do not, cannot, will not, I am → I am (no I'm)"
+    if rate <= 0.3:  # prep's "held" (0.25)
+        return "LIGHT_CONTRACT", "Prefer expanded, contract only in fast/emotional dialogue"
+    if rate <= 0.5:  # prep's "mixed" (0.45)
+        return "MIXED_CONTRACT", (
+            "Use common contractions (I'm, don't, can't, it's, that's); keep full forms "
+            "where this character's voice description places them"
+        )
+    if rate <= 0.8:  # prep's "open" (0.8)
+        return "STANDARD_CONTRACT", "Contract naturally: I'm, don't, can't, won't, it's, that's"
+    return "HEAVY_CONTRACT", "Contract aggressively: all standard + ain't, gonna, wanna, gotta, lemme"
+
+
 def build_deepseek_voice_block(
     character_name: str,
     voice_profile: Dict[str, Any],
@@ -168,24 +191,23 @@ def build_deepseek_voice_block(
         reg = register or formality
         lines.append(f"  <speech_register>{reg}</speech_register>")
 
-    # Contraction rewrite rules — explicit templates
+    # Contraction rewrite rules — explicit templates. A character whose modes
+    # use different settings gets one rule per mode, so narration, chat, and
+    # personas are not held to the speech rate.
     if contractions is not None:
         try:
-            cr = float(contractions)
-            if cr <= 0.2:
-                lines.append("  <contraction_policy>NEVER_CONTRACT</contraction_policy>")
-                lines.append("  <contraction_rule>Rewrite all: do not, cannot, will not, I am → I am (no I'm)</contraction_rule>")
-            elif cr <= 0.5:
-                lines.append("  <contraction_policy>LIGHT_CONTRACT</contraction_policy>")
-                lines.append("  <contraction_rule>Prefer expanded, contract only in fast/emotional dialogue</contraction_rule>")
-            elif cr <= 0.8:
-                lines.append("  <contraction_policy>STANDARD_CONTRACT</contraction_policy>")
-                lines.append("  <contraction_rule>Contract naturally: I'm, don't, can't, won't, it's, that's</contraction_rule>")
-            else:
-                lines.append("  <contraction_policy>HEAVY_CONTRACT</contraction_policy>")
-                lines.append("  <contraction_rule>Contract aggressively: all standard + ain't, gonna, wanna, gotta, lemme</contraction_rule>")
+            rates = {"": float(contractions)}
         except (ValueError, TypeError):
-            pass
+            rates = {}
+        by_mode = voice_profile.get("contraction_by_mode") or {}
+        if rates and by_mode:
+            rates = {"speech": rates[""]}
+            rates.update((mode, _MODE_RATES[name]) for mode, name in by_mode.items() if mode != "speech")
+        for mode, rate in rates.items():
+            policy, rule = _contraction_policy(rate)
+            attr = f" mode={quoteattr(mode)}" if mode else ""
+            lines.append(f"  <contraction_policy{attr}>{policy}</contraction_policy>")
+            lines.append(f"  <contraction_rule{attr}>{rule}</contraction_rule>")
 
     # Forbidden vocabulary — explicit never-use list
     if forbidden and isinstance(forbidden, list):
@@ -439,6 +461,9 @@ def parse_voice_fingerprints(context_xml: Optional[str]) -> Dict[str, Dict[str, 
         contraction_el = fp.find("contraction_rate")
         if contraction_el is not None and contraction_el.get("value") is not None:
             profile["contraction_rate"] = contraction_el.get("value")
+        by_mode = contraction_by_mode(fp)
+        if by_mode:
+            profile["contraction_by_mode"] = by_mode
         pattern_el = fp.find("voice_pattern")
         if pattern_el is not None and pattern_el.text and pattern_el.text.strip():
             # The narrative voice pattern is the closest thing this lightweight

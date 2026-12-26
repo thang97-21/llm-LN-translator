@@ -38,9 +38,10 @@ prep:
   provider: deepseek                 # deepseek | openai
 
   # OpenAI Responses prep route. It reuses the DeepSeek prep prompt's block
-  # schemas and JSON-node output contract, then submits every active prep block
-  # as one request in a durable OpenAI Batch job. Set batch.enabled to false
-  # for the same block loop through synchronous Responses calls.
+  # schemas and JSON-node output contract, then submits the prep blocks as two
+  # durable OpenAI Batch jobs: names and voices first, then the blocks that
+  # cite them. The wait limits below apply to each job. Set batch.enabled to
+  # false for the same two waves through synchronous Responses calls.
   openai:
     model: gpt-6-sol
     endpoint: https://api.openai.com/v1

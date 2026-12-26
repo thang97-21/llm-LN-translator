@@ -94,9 +94,11 @@ class BatchLedger:
         wave: int,
         chapter_ids: List[str],
         input_file_id: str,
+        signatures: Optional[Dict[str, str]] = None,
     ) -> None:
         self.batches.append(
             {
+                **({"signatures": dict(signatures)} if signatures else {}),
                 "batch_id": str(batch_id),
                 "input_file_id": str(input_file_id),
                 "wave": int(wave),

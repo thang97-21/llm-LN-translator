@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -166,6 +167,30 @@ def _slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
+_EDITION_TAG_RE = re.compile(r"[【［\[][^】］\]]*(?:特典|特別版|電子|限定)[^】］\]]*[】］\]]")
+_LABEL_TAG_RE = re.compile(r"[(（][^)）]*文庫[^)）]*[)）]")
+# A volume marker ends the title or is set off from a subtitle by a space or a
+# wave dash; a number inside the title itself (クラスで2番目) is neither.
+_VOLUME_MARKER_RE = re.compile(
+    r"^(?P<series>.+?)[\s　]*(?:第?[0-9０-９]{1,2}巻?|[①-⑳]|[Ⅰ-Ⅻ])(?:[\s　～〜~].*)?$"
+)
+
+
+def derive_series_title_jp(title_jp: str) -> str:
+    """A volume's JP title without edition tags, label, volume number, or the
+    subtitle that follows the number."""
+    title = _LABEL_TAG_RE.sub("", _EDITION_TAG_RE.sub("", title_jp or "")).strip()
+    match = _VOLUME_MARKER_RE.match(title)
+    return match.group("series").strip() if match else title
+
+
+def _title_key(title: str) -> str:
+    """Comparison form: width-folded, with punctuation and spacing removed.
+    Stores and hand-written bibles disagree on both."""
+    title = re.sub(r"[【［][^】］]*[】］]", "", title or "")
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", title)).lower()
+
+
 def discover_series_bible(
     context_xml_text: str,
     bible_dir: Path,
@@ -190,7 +215,8 @@ def discover_series_bible(
     title_jp = _extract_opf_title_jp(context_xml_text)
     if not title_jp:
         return None
-    base_title = re.sub(r"[【［][^】］]*[】］]", "", title_jp).strip()
+    title_key = _title_key(title_jp)
+    series_key = _title_key(derive_series_title_jp(title_jp))
 
     for folder in sorted(bible_dir.iterdir()):
         if not folder.is_dir():
@@ -202,8 +228,8 @@ def discover_series_bible(
             pack = json.loads(pack_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             continue
-        series_title_jp = str(pack.get("series_title_jp", "")).strip()
-        if series_title_jp and (series_title_jp in base_title or base_title in series_title_jp):
+        pack_key = _title_key(str(pack.get("series_title_jp") or ""))
+        if pack_key and series_key and (pack_key in title_key or pack_key.startswith(series_key)):
             return folder.name, _load_bible_json(folder)
 
     return None
@@ -364,6 +390,40 @@ def _finalize_and_write(
     }
 
 
+# What the model may see of the existing context.xml. Everything else in it is
+# either an empty placeholder or an earlier run's answer.
+_SHELL_BLOCKS = ("opf_metadata", "translation_policy")
+
+
+def build_prep_shell(existing_context_xml: str, *, placeholders: bool = False) -> str:
+    """The existing context.xml without the blocks an earlier prep run filled.
+
+    Prepping a finished volume again must not show the model its old answers: it
+    would repeat them instead of reading the source. Assembly still starts from
+    the real file, so nothing is lost from disk.
+
+    ``placeholders`` is for the unified path, whose model returns the whole
+    document: prep's blocks come back pending and every other block is kept.
+    """
+    try:
+        root = ET.fromstring(existing_context_xml)
+    except ET.ParseError as exc:
+        raise PrepError(f"context.xml does not parse ({exc}) — repair or re-extract it first.") from exc
+    for name in ("generated_by", "generated_at"):
+        root.attrib.pop(name, None)
+    for block in list(root):
+        if block.tag in _SHELL_BLOCKS:
+            continue
+        if not placeholders:
+            root.remove(block)
+        elif block.tag in PREP_BLOCK_NAMES:
+            block.clear()
+            block.set("status", "pending")
+            ET.SubElement(block, "pending").text = "Awaiting owning agent."
+    ET.indent(root, space="  ")
+    return ET.tostring(root, encoding="unicode")
+
+
 def _replace_prep_block(root: ET.Element, new_element: ET.Element) -> None:
     for index, child in enumerate(root):
         if child.tag == new_element.tag:
@@ -465,7 +525,8 @@ def run_prep(
     bible_match = discover_series_bible(existing_context_xml, bible_dir, series_id)
     resolved_series_id = bible_match[0] if bible_match else series_id
 
-    user_parts = [f"<existing_context_xml>\n{existing_context_xml}\n</existing_context_xml>"]
+    shell = build_prep_shell(existing_context_xml, placeholders=True)
+    user_parts = [f"<existing_context_xml>\n{shell}\n</existing_context_xml>"]
     if bible_match:
         _, bible_data = bible_match
         user_parts.append(

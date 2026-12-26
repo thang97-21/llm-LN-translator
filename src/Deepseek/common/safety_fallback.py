@@ -45,6 +45,7 @@ from xml.etree import ElementTree as ET
 
 from src.Deepseek.common.atomic_io import atomic_write_json, atomic_write_text
 from src.Deepseek.common.config import PIPELINE_ROOT, get_config_section
+from src.Deepseek.common.context_view import legacy_view
 from src.Deepseek.common.refusal_guard import detect_refusal, safety_fallback_blocked
 from src.utility.prep.agent import _call_deepseek_prep
 
@@ -196,7 +197,9 @@ def run_inheritance_agent(
     system_instruction = system_instruction.format(source_provider=source_provider)
     prior = _collect_prior_translated_chapters(work_dir, chapter_id)
     context_path = Path(work_dir) / "context.xml"
-    context_xml = context_path.read_text(encoding="utf-8") if context_path.exists() else "(no context.xml)"
+    context_xml = (
+        legacy_view(context_path.read_text(encoding="utf-8")) if context_path.exists() else "(no context.xml)"
+    )
     user_message = user_template.format(prior_chapters=prior, context_xml=context_xml)
     logger.info(
         "[SAFETY-FALLBACK] %s — running inheritance agent (source=%s, refusal_code=%s)",

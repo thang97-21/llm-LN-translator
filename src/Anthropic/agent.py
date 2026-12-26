@@ -655,6 +655,30 @@ class AnthropicTranslator:
             brief["previous_chapter_tail"] = tail
         return brief
 
+    def _chapter_guidance(
+        self, chapter_id: str, eps_band: str, active_characters: Optional[List[Dict[str, Any]]]
+    ) -> str:
+        """One chapter's guidance, for the sync and batch paths alike.
+
+        The two paths used to assemble this separately, and the batch copy went
+        without the advisor nudge and the chapter signals. Build it only here.
+        """
+        record = self._chapter_signals.get(chapter_id)
+        parts = [
+            build_chapter_guidance(
+                eps_band, active_characters, get_anthropic_optimization_config(), self._volume_type
+            ),
+            build_chapter_signal_guidance(record),
+        ]
+        # Layer 2 reinforcement (spec §5): a soft nudge on top of Layer 1's
+        # escalation block, not a separate trigger -- "" on a chapter with
+        # nothing to reinforce.
+        if self._advisor_cfg.get("enabled", False):
+            parts.append(
+                build_advisor_guidance(eps_band, record, self._preceding_chapter_id(chapter_id))
+            )
+        return "\n\n".join(part for part in parts if part)
+
     def translate_chapter(self, chapter_path: Path, chapter_meta: Optional[Dict[str, Any]] = None) -> str:
         meta = chapter_meta or {}
         chapter_id = str(meta.get("chapter_id", chapter_path.stem))
@@ -668,24 +692,7 @@ class AnthropicTranslator:
                 for signal in signals
                 if signal.get("name")
             ]
-        guidance = build_chapter_guidance(eps_band, active_characters, get_anthropic_optimization_config(), self._volume_type)
-        signal_guidance = build_chapter_signal_guidance(self._chapter_signals.get(chapter_id))
-        if signal_guidance:
-            guidance = "\n\n".join(part for part in (guidance, signal_guidance) if part)
-        # Layer 2 reinforcement (spec §5): a soft nudge on top of Layer 1's
-        # escalation block, not a separate trigger -- "" on a chapter with
-        # nothing to reinforce.
-        advisor_nudge = (
-            build_advisor_guidance(
-                eps_band,
-                self._chapter_signals.get(chapter_id),
-                self._preceding_chapter_id(chapter_id),
-            )
-            if self._advisor_cfg.get("enabled", False)
-            else ""
-        )
-        if advisor_nudge:
-            guidance = "\n\n".join(part for part in (guidance, advisor_nudge) if part)
+        guidance = self._chapter_guidance(chapter_id, eps_band, active_characters)
         prompt = build_chapter_message(
             chapter_id,
             jp_source,
@@ -1664,24 +1671,7 @@ class AnthropicTranslator:
             for signal in signals
             if signal.get("name")
         ]
-        guidance = build_chapter_guidance(
-            eps_band, active_characters, get_anthropic_optimization_config(), self._volume_type
-        )
-        # The batch path never carried the Layer 2 advisor nudge at all -- a
-        # pre-existing gap, not one the review request introduced. Both paths
-        # attach the same advisor tool, so both need the same envelope, or a
-        # batch run silently loses the previous-chapter review (plan §6.4).
-        advisor_nudge = (
-            build_advisor_guidance(
-                eps_band,
-                self._chapter_signals.get(chapter_id),
-                self._preceding_chapter_id(chapter_id),
-            )
-            if self._advisor_cfg.get("enabled", False)
-            else ""
-        )
-        if advisor_nudge:
-            guidance = "\n\n".join(part for part in (guidance, advisor_nudge) if part)
+        guidance = self._chapter_guidance(chapter_id, eps_band, active_characters)
         return build_chapter_message(
             chapter_id,
             jp_source,

@@ -28,6 +28,7 @@ is still required before the 12 parallel calls regardless of outcome.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Dict, Tuple
@@ -87,6 +88,22 @@ MULTITURN_BLOCK_ORDER: Tuple[str, ...] = (
     "chapter_signals",
     "illustration_context",
     "translation_brief",
+)
+
+
+# OpenAI Batch requests cannot see each other, so blocks that cite other blocks
+# (canonical names, voice mode ids, address terms) go in a second wave that
+# receives the first wave's accepted output.
+FOUNDATION_BLOCKS: Tuple[str, ...] = (
+    "volume_identity",
+    "world_setting",
+    "character_roster",
+    "name_map",
+    "voice_fingerprints",
+)
+PREP_WAVES: Tuple[Tuple[str, ...], ...] = (
+    FOUNDATION_BLOCKS,
+    tuple(name for name in MULTITURN_BLOCK_ORDER if name not in FOUNDATION_BLOCKS),
 )
 
 
@@ -165,6 +182,25 @@ _PRO_TASK_NOTE = (
 )
 
 
+def block_contract_signature(block_name: str, *, upstream: str = "") -> str:
+    """Fingerprint of the instructions a finished block was written under.
+
+    Stored beside each saved block so a resumed run can tell whether the prep
+    prompt changed since. Covers the shared rules (role, policy, quality bar)
+    and this block's own schema; ``upstream`` adds any accepted blocks that
+    were sent with the request.
+    """
+    parts = (
+        _section("ROLE"),
+        _section("LOCALIZATION_POLICY"),
+        _section("QUALITY_BAR"),
+        block_schema_text(block_name),
+        _PRO_TASK_NOTE if block_name == "name_map" else "",
+        upstream,
+    )
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # ONE system prompt for every call in a run — Pro's root extraction and every
 # Flash block fill alike. No model- or task-specific text may live here; that
@@ -233,13 +269,20 @@ def build_multiturn_system_prompt(
     jp_chapters_block: str,
     bible_block: str = "",
     web_search_block: str = "",
+    independent_requests: bool = False,
 ) -> str:
     """Build the immutable system prefix for one prep conversation.
+
+    Pass ``existing_context_xml`` through ``build_prep_shell()`` first, so a
+    finished volume does not show the model its earlier answers.
 
     The canonical prompt contributes role, policy, and quality-bar text. The
     current context shell, Japanese source, optional bible, and one-time web
     evidence are also system content so every block turn shares one stable
     prefix. Only the user task changes between turns.
+
+    ``independent_requests`` is for the OpenAI route, where each block is its
+    own request with no conversation history behind it.
     """
     role = _section("ROLE")
     policy = _section("LOCALIZATION_POLICY")
@@ -255,13 +298,26 @@ def build_multiturn_system_prompt(
         sections.append(bible_block)
     if web_search_block:
         sections.append(web_search_block)
+    if independent_requests:
+        run_shape = (
+            "Each request in this prep run is independent: you cannot see the others. The "
+            "system content above is immutable run input and is shared by every request. When "
+            "the user turn carries <accepted_blocks>, those blocks are accepted decisions: "
+            "treat their names, terms, voice, and facts as locked, and reuse their exact "
+            "canonical_name and mode id values. Each user turn supplies exactly one trailing "
+            "<BLOCK_TASK> and you must produce only that block.\n\n"
+        )
+    else:
+        run_shape = (
+            "This is one persisted, sequential prep conversation. The system content above is "
+            "immutable run input and is shared by every turn. Earlier assistant JSON envelopes in "
+            "the conversation history are accepted decisions: treat their names, terms, voice, "
+            "and facts as locked. Each user turn supplies exactly one trailing <BLOCK_TASK> and "
+            "you must produce only that block.\n\n"
+        )
     sections.append(
         "<MULTITURN_PREP_CONTRACT>\n"
-        "This is one persisted, sequential prep conversation. The system content above is "
-        "immutable run input and is shared by every turn. Earlier assistant JSON envelopes in "
-        "the conversation history are accepted decisions: treat their names, terms, voice, "
-        "and facts as locked. Each user turn supplies exactly one trailing <BLOCK_TASK> and "
-        "you must produce only that block.\n\n"
+        + run_shape +
         "Return ONLY one JSON object — no markdown fences, commentary, or wrapper. The FIRST "
         "character of the response is `{`. Shape:\n"
         '  {"tag": "BLOCK_NAME", "attrs": {...}, "text": "...", "children": [...]}\n'

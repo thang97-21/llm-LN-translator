@@ -10,10 +10,14 @@ hand) and this just reads it.
 from pathlib import Path
 from typing import Optional
 
+from src.Deepseek.common.context_view import legacy_view
+
 
 def load_context_xml(work_dir: Path) -> Optional[str]:
     """
-    Read WORK/<volume_id>/context.xml verbatim.
+    Read WORK/<volume_id>/context.xml, in the 1.0 shape every route parses.
+
+    A 1.0 file is returned verbatim; a 2.0 file goes through legacy_view().
 
     Returns None (not an empty string) when the file is missing — callers
     decide whether that's fatal or just a "translate with inline prompt
@@ -22,4 +26,4 @@ def load_context_xml(work_dir: Path) -> Optional[str]:
     context_xml_path = Path(work_dir) / "context.xml"
     if not context_xml_path.exists():
         return None
-    return context_xml_path.read_text(encoding="utf-8")
+    return legacy_view(context_xml_path.read_text(encoding="utf-8"))

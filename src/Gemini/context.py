@@ -11,6 +11,8 @@ import logging
 from typing import Any, Dict, List, Optional
 from xml.etree import ElementTree as ET
 
+from src.Deepseek.common.voice_modes import contraction_by_mode
+
 logger = logging.getLogger(__name__)
 _EPS_INTENSITY = {"COLD": 0, "COOL": 1, "NEUTRAL": 2, "WARM": 3, "HOT": 4}
 
@@ -32,6 +34,9 @@ def parse_voice_fingerprints(context_xml: Optional[str]) -> Dict[str, Dict[str, 
         contraction = fingerprint.find("contraction_rate")
         if contraction is not None and contraction.get("value") is not None:
             profile["contraction_rate"] = contraction.get("value")
+        by_mode = contraction_by_mode(fingerprint)
+        if by_mode:
+            profile["contraction_by_mode"] = by_mode
         pattern = fingerprint.find("voice_pattern")
         if pattern is not None and pattern.text and pattern.text.strip():
             profile["speech_tics"] = [pattern.text.strip()]

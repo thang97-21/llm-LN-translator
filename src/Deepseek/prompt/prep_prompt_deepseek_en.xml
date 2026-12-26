@@ -216,7 +216,7 @@
     </block>
 
     <block name="character_roster">
-      Wraps one &lt;character id="c1" canonical_name="Yamada Tarō" is_pov="true|false"&gt; per named character,
+      Wraps one &lt;character id="c1" canonical_name="Yamada Taro" is_pov="true|false"&gt; per named character,
       each nesting:
         &lt;identity&gt;&lt;jp_name&gt;山田太郎&lt;/jp_name&gt;&lt;reading&gt;やまだたろう&lt;/reading&gt;&lt;age&gt;...&lt;/age&gt;
           &lt;role&gt;protagonist|deuteragonist|supporting|antagonist&lt;/role&gt;
@@ -341,7 +341,7 @@
       `multi_speaker` when the chapter requires speaker attribution, and `voice_contrast` when active
       speakers have materially different voice_fingerprint profiles. Include one &lt;speaker name="..."
       voice_profile="..."/&gt; per active speaker when the profile is known. The `name` attribute MUST
-      exactly reuse a `canonical_name` from &lt;injected_character_roster&gt;; put persona, age, timeline,
+      exactly reuse a `canonical_name` from &lt;character_roster&gt;; put persona, age, timeline,
       or role distinctions in `voice_profile` instead, and omit unrostered generic speakers. An empty chapter element is
       valid and means no additional semantic risk was identified. This block is consumed by every
       translation provider; a provider may use it as focus metadata, but must still verify the current

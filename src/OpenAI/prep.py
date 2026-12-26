@@ -4,8 +4,10 @@ The provider deliberately reuses the prep pipeline's existing prompt builders:
 ``build_multiturn_system_prompt`` supplies the DeepSeek-derived role, policy,
 Librarian shell, Japanese volume, series bible, and search evidence, while
 ``build_multiturn_task_suffix`` supplies the exact per-block schema and JSON
-node contract. OpenAI Batch runs those active blocks independently, then the
-existing deterministic node-to-XML assembly writes the normal ``context.xml``.
+node contract. Batch requests cannot see each other, so the blocks run in two
+waves (``PREP_WAVES``): names and voices first, then the blocks that cite them,
+with the first wave's accepted output in each request. The existing
+deterministic node-to-XML assembly then writes the normal ``context.xml``.
 
 Every accepted Batch job is recorded before polling. Completed block nodes are
 written atomically, so a process interruption can recover the accepted job and
@@ -41,11 +43,14 @@ from src.utility.prep.agent import (
     _read_jp_chapters,
     _replace_prep_block,
     _wrap_jp_chapters,
+    build_prep_shell,
     discover_series_bible,
 )
 from src.utility.prep.block_prompts import (
     MULTITURN_BLOCK_ORDER,
+    PREP_WAVES,
     _PRO_TASK_NOTE,
+    block_contract_signature,
     build_multiturn_system_prompt,
     build_multiturn_task_suffix,
 )
@@ -112,6 +117,7 @@ def _build_prep_inputs(
     if not context_path.exists():
         raise OpenAIPrepError(f"No context.xml at {context_path} — run extract first.")
     existing_context_xml = context_path.read_text(encoding="utf-8")
+    build_prep_shell(existing_context_xml)  # an unreadable file fails here, before any spend
     chapters = _read_jp_chapters(work_dir)
 
     bible_dir = Path(prep_cfg.get("bible_dir", "bibles/"))
@@ -182,16 +188,35 @@ def _prompt_signature(model: str, endpoint: str, system_prompt: str) -> str:
     return hashlib.sha256(payload).hexdigest()[:24]
 
 
+def _accepted_blocks_text(
+    artifacts: Dict[str, Dict[str, Any]], block_names: Sequence[str]
+) -> str:
+    """Earlier waves' accepted blocks, as XML for the next wave's user turn."""
+    if not block_names:
+        return ""
+    blocks = "\n".join(
+        ET.tostring(node_to_element(artifacts[name]), encoding="unicode") for name in block_names
+    )
+    return f"<accepted_blocks>\n{blocks}\n</accepted_blocks>"
+
+
+def _block_prompt(block_name: str, accepted_blocks: str) -> str:
+    task = build_multiturn_task_suffix(
+        block_name, extra_note=_PRO_TASK_NOTE if block_name == "name_map" else ""
+    )
+    return f"{accepted_blocks}\n\n{task}" if accepted_blocks else task
+
+
 def build_prep_batch_requests(
     client: OpenAIClient,
     system_prompt: str,
     block_names: Iterable[str] = MULTITURN_BLOCK_ORDER,
+    accepted_blocks: str = "",
 ) -> List[Dict[str, Any]]:
     """Build one native Responses Batch request per active prep block."""
     requests: List[Dict[str, Any]] = []
     for block_name in block_names:
-        extra_note = _PRO_TASK_NOTE if block_name == "name_map" else ""
-        prompt = build_multiturn_task_suffix(block_name, extra_note=extra_note)
+        prompt = _block_prompt(block_name, accepted_blocks)
         body = client.build_request(
             prompt=prompt,
             system_instruction=system_prompt,
@@ -251,9 +276,13 @@ def _parse_response(response: Any, block_name: str) -> Dict[str, Any]:
             f"OpenAI response for block '{block_name}' ended with {termination.value}"
         )
     try:
-        return extract_json_node(
+        node = extract_json_node(
             str(getattr(response, "content", "") or ""), expected_tag=block_name
         )
+        # A bad descendant passes the check above and would fail only when the
+        # next wave or the final assembly converts it, past the retry.
+        node_to_element(node)
+        return node
     except JsonNodeError as exc:
         raise OpenAIPrepError(
             f"OpenAI returned invalid JSON for block '{block_name}': {exc}"
@@ -275,28 +304,45 @@ def _write_artifact(
     block_name: str,
     node: Dict[str, Any],
     response: Any,
+    signature: str,
 ) -> Path:
     artifacts_dir = _artifacts_dir(work_dir)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     path = artifacts_dir / f"{block_name}.json"
     atomic_write_text(path, json.dumps(node, ensure_ascii=False, indent=2))
+    atomic_write_text(path.with_suffix(".sha256"), signature)
     _write_thinking_log(work_dir, prep_cfg, block_name, response)
     return path
 
 
-def _load_artifacts(work_dir: Path, block_names: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+def _load_artifacts(
+    work_dir: Path, block_names: Sequence[str], signatures: Dict[str, str]
+) -> Dict[str, Dict[str, Any]]:
+    """Finished blocks that were written under the prep prompt in force now."""
     artifacts: Dict[str, Dict[str, Any]] = {}
     for block_name in block_names:
         path = _artifacts_dir(work_dir) / f"{block_name}.json"
         if not path.exists():
             continue
         try:
+            saved = path.with_suffix(".sha256").read_text(encoding="utf-8").strip()
+        except OSError:
+            saved = ""
+        if saved != signatures[block_name]:
+            logger.info(
+                "[PREP:openai] %s was written under a different prep prompt or different "
+                "upstream blocks — asking again.",
+                path.name,
+            )
+            continue
+        try:
             node = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(node, dict) and node.get("tag") == block_name:
+                node_to_element(node)
                 artifacts[block_name] = node
             else:
                 logger.warning("[PREP:openai] ignoring artifact %s with the wrong tag", path)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, json.JSONDecodeError, JsonNodeError) as exc:
             logger.warning("[PREP:openai] ignoring unreadable artifact %s: %s", path, exc)
     return artifacts
 
@@ -331,6 +377,7 @@ def _settle_batch(
     poll_seconds: float,
     deadline_seconds: float,
     attempt: int,
+    signatures: Dict[str, str],
 ) -> Tuple[set[str], Dict[str, str], Optional[str], List[Dict[str, Any]]]:
     batch_id = str(entry.get("batch_id") or "")
     if not batch_id:
@@ -385,7 +432,7 @@ def _settle_batch(
             )
             logger.warning("[PREP:openai] %s attempt %d failed validation: %s", block_name, attempt, exc)
             continue
-        _write_artifact(work_dir, prep_cfg, block_name, node, response)
+        _write_artifact(work_dir, prep_cfg, block_name, node, response, signatures[block_name])
         _log_response_usage(volume_id, block_name, model, response)
         log.append({"call": f"batch_{block_name}", **_response_stats(response), "batch_pricing": True})
 
@@ -445,14 +492,13 @@ def _run_sync_blocks(
     block_names: Sequence[str],
     *,
     max_attempts: int,
+    accepted_blocks: str,
+    signatures: Dict[str, str],
 ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
     artifacts: Dict[str, Dict[str, Any]] = {}
     log: List[Dict[str, Any]] = []
     for block_name in block_names:
-        prompt = build_multiturn_task_suffix(
-            block_name,
-            extra_note=_PRO_TASK_NOTE if block_name == "name_map" else "",
-        )
+        prompt = _block_prompt(block_name, accepted_blocks)
         last_error: Optional[Exception] = None
         for attempt in range(1, max_attempts + 1):
             response = None
@@ -463,7 +509,9 @@ def _run_sync_blocks(
                     stream=False,
                 )
                 node = _parse_response(response, block_name)
-                _write_artifact(work_dir, prep_cfg, block_name, node, response)
+                _write_artifact(
+                    work_dir, prep_cfg, block_name, node, response, signatures[block_name]
+                )
                 _log_response_usage(work_dir.name, block_name, model, response)
                 log.append({"call": f"sync_{block_name}", **_response_stats(response), "batch_pricing": False})
                 artifacts[block_name] = node
@@ -503,22 +551,24 @@ def run_openai_prep(
     ) = _build_prep_inputs(work_dir, prep_cfg, series_id)
     resolved_series_id = bible_match[0] if bible_match else series_id
     system_prompt = build_multiturn_system_prompt(
-        existing_context_xml=existing_context_xml,
+        existing_context_xml=build_prep_shell(existing_context_xml),
         jp_chapters_block=_wrap_jp_chapters(chapters),
         bible_block=bible_block,
         web_search_block=web_search_block,
+        independent_requests=True,
     )
     client = OpenAIClient(config=client_cfg, model=model, dry_run=False)
 
     batch_cfg = provider_cfg.get("batch", {}) or {}
     use_batch = bool(batch_cfg.get("enabled", True))
     resume = bool(batch_cfg.get("resume_completed_blocks", True)) and not force_rerun
-    artifacts = _load_artifacts(work_dir, MULTITURN_BLOCK_ORDER) if resume else {}
-    remaining = [name for name in MULTITURN_BLOCK_ORDER if name not in artifacts]
+    max_attempts = max(1, int(batch_cfg.get("max_attempts", 2) or 2))
+    artifacts: Dict[str, Dict[str, Any]] = {}
     cache_log: List[Dict[str, Any]] = []
     submitted_blocks: List[str] = []
-    permanent: Dict[str, str] = {}
 
+    ledger: Optional[BatchLedger] = None
+    poll_seconds = deadline_seconds = 0.0
     if use_batch:
         ledger = BatchLedger(
             _state_path(work_dir, batch_cfg),
@@ -537,10 +587,8 @@ def run_openai_prep(
                 or 0
             ),
         )
-
-        # Recover accepted jobs before creating any new billable job. An
-        # explicit force rerun intentionally ignores completed results, but it
-        # must not create a duplicate while an earlier accepted job is open.
+        # An explicit force rerun intentionally ignores completed results, but
+        # it must not create a duplicate while an earlier accepted job is open.
         if force_rerun:
             open_batches = ledger.open_batches()
             if open_batches:
@@ -549,19 +597,38 @@ def run_openai_prep(
                     f"Cannot force-rerun OpenAI prep while Batch job(s) {open_ids} are still running; "
                     f"re-run after completion to avoid duplicate submissions."
                 )
-            recoverable_entries = []
-        else:
-            recoverable_entries = ledger.recoverable_batches()
 
-        for entry in recoverable_entries:
-            expected = [
-                str(block)
-                for block in entry.get("chapter_ids") or []
-                if str(block) in remaining
-            ]
-            if not expected:
-                continue
-            retryable, failed, still_open, recovered_log = _settle_batch(
+    for wave_number, wave_blocks in enumerate(PREP_WAVES, start=1):
+        earlier = [name for wave in PREP_WAVES[: wave_number - 1] for name in wave]
+        accepted_blocks = _accepted_blocks_text(artifacts, earlier)
+        signatures = {
+            name: block_contract_signature(name, upstream=accepted_blocks) for name in wave_blocks
+        }
+        if resume:
+            artifacts.update(_load_artifacts(work_dir, wave_blocks, signatures))
+        remaining = [name for name in wave_blocks if name not in artifacts]
+        if not remaining:
+            continue
+
+        if ledger is None:
+            sync_artifacts, sync_log = _run_sync_blocks(
+                client,
+                work_dir,
+                prep_cfg,
+                system_prompt,
+                model,
+                remaining,
+                max_attempts=max_attempts,
+                accepted_blocks=accepted_blocks,
+                signatures=signatures,
+            )
+            artifacts.update(sync_artifacts)
+            cache_log.extend(sync_log)
+            continue
+
+        def settle(entry: Dict[str, Any], expected: List[str], attempt: int) -> List[str]:
+            """Collect one job's results; return the blocks it did not deliver."""
+            retryable, failed, still_open, batch_log = _settle_batch(
                 client,
                 ledger,
                 entry,
@@ -572,38 +639,55 @@ def run_openai_prep(
                 model=model,
                 poll_seconds=poll_seconds,
                 deadline_seconds=deadline_seconds,
-                attempt=0,
+                attempt=attempt,
+                signatures=signatures,
             )
-            cache_log.extend(recovered_log)
-            permanent.update(failed)
+            cache_log.extend(batch_log)
             if still_open:
                 raise OpenAIPrepError(
                     f"OpenAI Batch {still_open} is still running; its accepted requests are "
                     f"recorded in {ledger.path}. Re-run after it reaches a terminal state "
                     "instead of submitting duplicate blocks."
                 )
-            artifacts.update(_load_artifacts(work_dir, expected))
-            remaining = [name for name in remaining if name in retryable or name not in expected]
+            if failed:
+                raise OpenAIPrepError(
+                    "OpenAI Batch returned permanent failures: "
+                    + "; ".join(f"{name} ({reason})" for name, reason in sorted(failed.items()))
+                )
+            artifacts.update(_load_artifacts(work_dir, expected, signatures))
+            return [name for name in expected if name in retryable or name not in artifacts]
 
-        if permanent:
-            raise OpenAIPrepError(
-                "OpenAI Batch returned permanent failures: "
-                + "; ".join(f"{name} ({reason})" for name, reason in sorted(permanent.items()))
-            )
+        # Recover accepted jobs before creating any new billable job. A job
+        # submitted under a different prep prompt cannot be used.
+        for entry in [] if force_rerun else ledger.recoverable_batches():
+            recorded = entry.get("signatures") or {}
+            wanted = [str(name) for name in entry.get("chapter_ids") or [] if str(name) in remaining]
+            expected = [name for name in wanted if recorded.get(name) == signatures[name]]
+            if len(expected) < len(wanted):
+                logger.warning(
+                    "[PREP:openai] not using Batch %s for %s: it was submitted under a "
+                    "different prep prompt or different upstream blocks.",
+                    entry.get("batch_id"),
+                    ", ".join(name for name in wanted if name not in expected),
+                )
+            if expected:
+                undelivered = settle(entry, expected, attempt=0)
+                remaining = [
+                    name for name in remaining if name in undelivered or name not in expected
+                ]
 
-        max_attempts = max(1, int(batch_cfg.get("max_attempts", 2) or 2))
         for attempt in range(1, max_attempts + 1):
             if not remaining:
                 break
-            requests = build_prep_batch_requests(client, system_prompt, remaining)
             submitted = submit_batch(
                 client,
-                requests,
+                build_prep_batch_requests(client, system_prompt, remaining, accepted_blocks),
                 completion_window=str(batch_cfg.get("completion_window", "24h") or "24h"),
                 metadata={
                     "mtls_volume_id": volume_id,
                     "mtls_phase": "prep",
                     "mtls_model": model,
+                    "mtls_wave": str(wave_number),
                     "mtls_attempt": str(attempt),
                 },
                 output_expires_after=batch_cfg.get("output_expires_after"),
@@ -611,13 +695,13 @@ def run_openai_prep(
             batch_id = str(submitted.get("id") or "")
             if not batch_id:
                 raise OpenAIPrepError("OpenAI Batch submission returned no batch id.")
-            input_file_id = str(submitted.get("input_file_id") or "")
             submitted_blocks.extend(remaining)
             ledger.record_submitted(
                 batch_id,
-                wave=attempt,
+                wave=wave_number,
                 chapter_ids=list(remaining),
-                input_file_id=input_file_id,
+                input_file_id=str(submitted.get("input_file_id") or ""),
+                signatures={name: signatures[name] for name in remaining},
             )
             entry = {
                 "batch_id": batch_id,
@@ -625,49 +709,11 @@ def run_openai_prep(
                 "output_file_id": None,
                 "error_file_id": None,
             }
-            retryable, failed, still_open, batch_log = _settle_batch(
-                client,
-                ledger,
-                entry,
-                list(remaining),
-                work_dir=work_dir,
-                prep_cfg=prep_cfg,
-                volume_id=volume_id,
-                model=model,
-                poll_seconds=poll_seconds,
-                deadline_seconds=deadline_seconds,
-                attempt=attempt,
+            remaining = settle(entry, list(remaining), attempt)
+        if remaining:
+            raise OpenAIPrepError(
+                "OpenAI Batch prep exhausted retries for blocks: " + ", ".join(remaining)
             )
-            cache_log.extend(batch_log)
-            permanent.update(failed)
-            artifacts.update(_load_artifacts(work_dir, remaining))
-            remaining = [name for name in remaining if name in retryable or name not in artifacts]
-            if still_open:
-                raise OpenAIPrepError(
-                    f"OpenAI Batch {still_open} is still running; its accepted requests are "
-                    f"recorded in {ledger.path}. Re-run after completion to recover them."
-                )
-            if permanent:
-                raise OpenAIPrepError(
-                    "OpenAI Batch returned permanent failures: "
-                    + "; ".join(f"{name} ({reason})" for name, reason in sorted(permanent.items()))
-                )
-            if remaining and attempt == max_attempts:
-                raise OpenAIPrepError(
-                    "OpenAI Batch prep exhausted retries for blocks: " + ", ".join(remaining)
-                )
-    elif remaining:
-        sync_artifacts, sync_log = _run_sync_blocks(
-            client,
-            work_dir,
-            prep_cfg,
-            system_prompt,
-            model,
-            remaining,
-            max_attempts=max(1, int(batch_cfg.get("max_attempts", 2) or 2)),
-        )
-        artifacts.update(sync_artifacts)
-        cache_log.extend(sync_log)
 
     missing = [name for name in MULTITURN_BLOCK_ORDER if name not in artifacts]
     if missing:
