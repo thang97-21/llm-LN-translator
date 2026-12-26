@@ -57,7 +57,7 @@ from src.utility.prep.agent import (
     _wrap_jp_chapters,
     discover_series_bible,
 )
-from src.utility.prep.block_assembler import AssemblyError, assemble_context_xml, validate_cross_block_consistency
+from src.utility.prep.block_assembler import AssemblyError, assemble_context_xml
 from src.utility.prep.block_prompts import (
     FLASH_BLOCKS,
     PRO_BLOCKS,
@@ -327,10 +327,6 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
             f"{exc} — raw model responses kept for inspection under {tmp_dir}"
         ) from exc
 
-    validation_warnings = validate_cross_block_consistency(root)
-    for warning in validation_warnings:
-        logger.warning("[PREP:parallel] %s — cross-block check: %s", volume_id, warning)
-
     receipt = _finalize_and_write(
         work_dir, context_path, root,
         resolved_series_id=resolved_series_id, chapters=chapters,
@@ -347,7 +343,7 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
         "cache_miss_tokens_total": total_miss,
         "cache_hit_ratio": round(total_hit / (total_hit + total_miss), 4) if (total_hit + total_miss) else 0.0,
         "calls": cache_log,
-        "validation_warnings": validation_warnings,
+        "validation_warnings": receipt["validation_warnings"],
     }
     logger.info(
         "[PREP:parallel] %s — done. %d/%d blocks populated, cache hit ratio %.1f%%.",

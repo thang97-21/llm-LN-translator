@@ -464,12 +464,6 @@ def _assemble_and_finalize(
                 f"artifacts are kept under {_artifacts_dir(work_dir)}"
             ) from exc
 
-    from src.utility.prep.block_assembler import validate_cross_block_consistency
-
-    validation_warnings = validate_cross_block_consistency(root)
-    for warning in validation_warnings:
-        logger.warning("[PREP:openai] cross-block check: %s", warning)
-
     receipt = _finalize_and_write(
         work_dir,
         work_dir / "context.xml",
@@ -479,7 +473,10 @@ def _assemble_and_finalize(
         bible_match=bible_match,
         generated_by=generated_by,
     )
-    receipt["openai_prep"] = {**receipt_extra, "validation_warnings": validation_warnings}
+    receipt["openai_prep"] = {
+        **receipt_extra,
+        "validation_warnings": receipt["validation_warnings"],
+    }
     return receipt
 
 

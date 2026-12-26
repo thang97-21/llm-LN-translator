@@ -200,7 +200,7 @@ prep:
       warn_threshold_cache_hit_ratio: 0.70
 
     # Passed straight to DeepSeekConversationManager as its `config`. Prep's
-    # conversation is short (15 turns, one per block) and the full JP text
+    # conversation is short (10 turns, one per block) and the full JP text
     # only enters once (turn 1) — recent_verbatim_chapters is set >= the turn
     # count so the compaction ladder stays dormant for a normal-length volume;
     # it exists as the same safety net the translator relies on, not because

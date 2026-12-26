@@ -94,13 +94,14 @@ Reads `config.yaml`'s `paths:` (13-18) block; no other top-level key.
 ## Prep — context.xml Builder (`src/utility/prep/`, NOT inside `translator/`)
 
 `translator/context_manager.py` only **reads** an existing `context.xml`
-(`load_context_xml`, 12 lines) — it never builds one. The actual builder is
+(`load_context_xml`) — it never builds one. A schema 2.0 file reaches every reader through
+`src/Deepseek/common/context_view.py::legacy_view`, in the 1.0 shape they parse. The actual builder is
 `src/utility/prep/agent.py::run_prep(volume_id, series_id=None)`. It first reads
 `prep.provider` (config.yaml `prep.provider`, `deepseek | openai`) —
 when the value is `openai` it dispatches to `src/OpenAI/prep.py::run_openai_prep`,
 which reuses the DeepSeek-derived system prompt and per-block JSON-node schemas.
-The native Responses Batch route submits every active block in one durable job,
-records accepted jobs before polling, and falls back to synchronous Responses
+The native Responses Batch route submits two durable jobs, names and voices first and
+then the blocks that cite them, records accepted jobs before polling, and falls back to synchronous Responses
 calls when `prep.openai.batch.enabled` is false. Completed nodes are resumed
 from `.context/openai_prep/` and assembled by the same deterministic XML path.
 Any value other than `openai` or `deepseek` raises `PrepError` rather than
@@ -109,7 +110,7 @@ cache-loop prep tiers are retired. For `deepseek` (the default), it
 dispatches in order:
 
 1. `prep.multi_turn.enabled` → `multiturn_agent.run_multiturn_prep` —
-   one persisted sequential DeepSeek conversation, 15 JSON-node turns, and atomic assembly.
+   one persisted sequential DeepSeek conversation, 10 JSON-node turns, and atomic assembly.
 2. `prep.parallel.enabled` is disabled and mutually exclusive with multi-turn prep; it remains
    available only as an explicitly selected legacy strategy.
 3. Automatic unified fallback is disabled by default so a failed run preserves artifacts instead
@@ -121,8 +122,8 @@ prep-specific conversation history, so the translator's client config cannot sil
 its stable-prefix contract. Sequel detection
 (`discover_series_bible`, `agent.py:~180-215`) matches this volume's JP title against
 `bibles/<series_id>/series_pack.json`. All routes converge on `_finalize_and_write`
-(`agent.py:~239`), which writes `context.xml` atomically, updates
-`manifest.json.pipeline_state.prep`, and extracts `TRANSLATION_BRIEF.md`.
+(`agent.py:~239`), which writes `context.xml` (schema 2.0)
+atomically, checks that its blocks agree, updates `manifest.json.pipeline_state.prep`, and extracts `TRANSLATION_BRIEF.md`.
 
 Reads `config.yaml`'s `prep:` block in full — the `deepseek`-path knobs plus the
 `openai:` route menu.

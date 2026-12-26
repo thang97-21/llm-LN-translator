@@ -45,7 +45,7 @@ from src.utility.prep.agent import (
     build_prep_shell,
     discover_series_bible,
 )
-from src.utility.prep.block_assembler import _replace_block, validate_cross_block_consistency
+from src.utility.prep.block_assembler import _replace_block
 from src.utility.prep.block_prompts import (
     MULTITURN_BLOCK_ORDER,
     _PRO_TASK_NOTE,
@@ -362,7 +362,7 @@ def assemble_from_multiturn_artifacts(
     work_dir: Path,
     existing_context_xml: str,
     artifacts: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> Tuple[ET.Element, List[str]]:
+) -> ET.Element:
     if artifacts is None:
         artifacts = {}
         for path in sorted(_artifacts_dir(work_dir).glob("*.json")):
@@ -389,11 +389,7 @@ def assemble_from_multiturn_artifacts(
             ) from exc
         _replace_block(root, block_name, element)
 
-    validation_warnings = validate_cross_block_consistency(root)
-    for warning in validation_warnings:
-        logger.warning("[PREP:multiturn] cross-block check: %s", warning)
-
-    return root, validation_warnings
+    return root
 
 
 def _extract_opf_search_fields(context_xml_text: str) -> Tuple[str, str]:
@@ -659,7 +655,7 @@ def run_multiturn_prep(
         "[PREP:multiturn] %s — all %d turns committed; assembling context.xml",
         volume_id, len(MULTITURN_BLOCK_ORDER),
     )
-    root, validation_warnings = assemble_from_multiturn_artifacts(
+    root = assemble_from_multiturn_artifacts(
         work_dir, existing_context_xml, artifacts
     )
 
@@ -680,7 +676,7 @@ def run_multiturn_prep(
         "cache_miss_tokens_total": total_miss,
         "cache_hit_ratio": round(total_hit / (total_hit + total_miss), 4) if (total_hit + total_miss) else 0.0,
         "calls": cache_log,
-        "validation_warnings": validation_warnings,
+        "validation_warnings": receipt["validation_warnings"],
         "conversation_state_path": str(manager.state_path),
         "web_search": search_result.to_dict(),
     }

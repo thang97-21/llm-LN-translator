@@ -80,49 +80,52 @@ def assemble_context_xml(
     return root
 
 
-def validate_cross_block_consistency(root: ET.Element) -> List[str]:
-    """Best-effort character-name consistency check across independently
-    generated blocks. Non-fatal — Flash calls run in parallel with no
-    visibility into each other's output, so minor drift is a warning to
-    surface, not a reason to fail an otherwise-good prep run."""
+_UNNAMED_NARRATORS = {"third_person", "uncertain", "obscured"}
+
+
+def validate_cross_block_consistency(root: ET.Element, chapter_ids: Iterable[str] = ()) -> List[str]:
+    """Check that prep's blocks agree with each other. Saved in the manifest and
+    the receipt. Never fatal: a warning is a place to look, not a reason to
+    discard a paid run."""
     warnings: List[str] = []
-
-    roster = root.find("character_roster")
-    if roster is None:
-        return warnings
-    canonical_names = {
-        c.get("canonical_name") for c in roster.findall("character") if c.get("canonical_name")
+    cast = {c.get("canonical_name") for c in root.iterfind("character_roster/character")} - {None, ""}
+    modes = {
+        f.get("character"): {m.get("id") for m in f.iterfind("mode")}
+        for f in root.iterfind("voice_fingerprints/fingerprint")
     }
-    if not canonical_names:
-        return warnings
 
-    for block_name, attr in (("voice_fingerprints", "character"), ("eps_arc_tracker", "character")):
-        block = root.find(block_name)
-        if block is None:
-            continue
-        for el in block:
-            name = el.get(attr)
-            if name and name not in canonical_names:
-                warnings.append(f"{block_name}: character '{name}' not found in character_roster")
+    seen: Dict[str, str] = {}
+    for entry in root.iterfind("name_map/entry"):
+        jp, en = entry.get("jp") or "", entry.get("en") or ""
+        if jp in seen:
+            warnings.append(f"name_map: {jp} is written twice ({seen[jp]} / {en})")
+        seen.setdefault(jp, en)
 
-    eps_signals = root.find("eps_signals")
-    if eps_signals is not None:
-        for chapter_el in eps_signals.findall("chapter"):
-            for char_el in chapter_el.findall("character"):
-                name = char_el.get("name")
-                if name and name not in canonical_names:
-                    warnings.append(
-                        f"eps_signals[{chapter_el.get('id')}]: character '{name}' not in character_roster"
-                    )
+    for name in modes:
+        if cast and name not in cast:
+            warnings.append(f"voice_fingerprints: character '{name}' not found in character_roster")
 
-    chapter_signals = root.find("chapter_signals")
-    if chapter_signals is not None:
-        for chapter_el in chapter_signals.findall("chapter"):
-            for speaker_el in chapter_el.findall("speaker"):
-                name = speaker_el.get("name")
-                if name and name not in canonical_names:
-                    warnings.append(
-                        f"chapter_signals[{chapter_el.get('id')}]: speaker '{name}' not in character_roster"
-                    )
-
+    planned = set()
+    for chapter in root.iterfind("chapter_plan/chapter"):
+        where = f"chapter_plan[{chapter.get('id')}]"
+        planned.add(chapter.get("id"))
+        for row in chapter.iterfind("cast"):
+            name, mode = row.get("name"), row.get("mode")
+            if cast and name not in cast:
+                warnings.append(f"{where}: cast '{name}' not in character_roster")
+            elif mode and mode not in modes.get(name, ()):
+                warnings.append(f"{where}: '{name}' has no '{mode}' mode in voice_fingerprints")
+        narrators = [section.get("narrator") for section in chapter.iterfind("section")]
+        for name in dict.fromkeys(narrators):
+            if cast and name not in cast | _UNNAMED_NARRATORS:
+                warnings.append(f"{where}: narrator '{name}' not in character_roster")
+        changes = any(a != b for a, b in zip(narrators, narrators[1:]))
+        if changes != any(s.get("name") == "pov_shift" for s in chapter.iterfind("signal")):
+            warnings.append(
+                f"{where}: narrators {'change' if changes else 'never change'}, but pov_shift is "
+                f"{'missing' if changes else 'set'}"
+            )
+    warnings.extend(
+        f"chapter_plan: no entry for {chapter_id}" for chapter_id in chapter_ids if chapter_id not in planned
+    )
     return warnings

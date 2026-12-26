@@ -96,8 +96,9 @@ def _term_blocks(block: ET.Element) -> List[ET.Element]:
 def _with_rates(block: ET.Element) -> ET.Element:
     block = copy.deepcopy(block)
     for fingerprint in block.iterfind("fingerprint"):
-        speech = fingerprint.find("mode[@id='speech']")
-        rate = _RATES.get(speech.get("contraction", "")) if speech is not None else None
+        modes = {mode.get("id"): mode.get("contraction", "") for mode in fingerprint.iterfind("mode")}
+        # A narrator who never speaks has no speech mode; narration is their voice.
+        rate = _RATES.get(modes.get("speech") or modes.get("narration", ""))
         if rate and fingerprint.find("contraction_rate") is None:
             fingerprint.insert(1, ET.Element("contraction_rate", {"value": rate}))
     return block

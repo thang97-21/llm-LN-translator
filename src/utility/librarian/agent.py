@@ -675,7 +675,7 @@ class LibrarianAgent:
         print(f"Assets:       {asset_count}  (cover + kuchie + illustrations)")
         print(f"")
         print(f"manifest.json — runtime configuration only")
-        print(f"context.xml   — raw OPF metadata + 16-block agent placeholder")
+        print(f"context.xml   — raw OPF metadata + 12-block agent placeholder")
         print(f"")
         print(f"Status:       Ready for Phase 1.15 → Title Philosophy")
         print(f"{'='*60}\n")
@@ -3242,30 +3242,26 @@ class LibrarianAgent:
         opf_metadata: Dict[str, Any],
         target_lang: str,
     ) -> None:
-        """Write the 16-block context shell owned by the preparation agents."""
+        """Write the 12-block context shell owned by the preparation agents."""
         block_owners = (
-            ("validation_audit", "metadata_gate"),
             ("volume_identity", "metadata_processor"),
             ("world_setting", "metadata_processor"),
-            ("character_roster", "metadata_processor"),
             ("name_map", "metadata_processor"),
+            ("character_roster", "metadata_processor"),
+            ("voice_fingerprints", "metadata_processor"),
             ("relationship_graph", "metadata_processor"),
             ("verbatim_anchors", "series_continuity"),
-            ("character_attribute_anchors", "metadata_processor"),
-            ("voice_fingerprints", "metadata_processor"),
-            ("cultural_glossary", "metadata_processor"),
-            ("eps_arc_tracker", "metadata_processor"),
-            ("scene_plans", "scene_planner"),
-            ("eps_signals", "metadata_processor"),
-            ("chapter_signals", "translation_signal_agent"),
+            ("chapter_titles_en", "metadata_processor"),
+            ("chapter_plan", "scene_planner"),
             ("translation_brief", "translation_brief_agent"),
+            ("character_attribute_anchors", "metadata_processor"),
             ("translation_inheritance", "safety_fallback"),
         )
 
         root = ET.Element(
             "mtls_project_context",
             {
-                "schema_version": "1.0",
+                "schema_version": "2.0",
                 "volume_id": volume_id,
                 "target_language": target_lang,
                 "generated_by": "librarian",
