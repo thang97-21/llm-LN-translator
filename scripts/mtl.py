@@ -177,7 +177,7 @@ def cmd_prep(args: argparse.Namespace) -> int:
     print(f"  Characters: {receipt['character_count']}")
     print(f"  Series:     {receipt['series_id'] or '(not detected)'}"
           + (" [sequel — bible loaded]" if receipt["is_sequel"] else ""))
-    print(f"  Blocks populated: {len(receipt['blocks_populated'])}/15")
+    print(f"  Blocks populated: {len(receipt['blocks_populated'])}/{receipt['blocks_total']}")
     if receipt["blocks_pending"]:
         print(f"  Still pending:    {', '.join(receipt['blocks_pending'])}")
     return 0
@@ -321,7 +321,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     except PrepError as exc:
         print(f"[2/5] Prep failed: {exc}")
         return 1
-    print(f"[2/5] Prepped — {len(prep_receipt['blocks_populated'])}/15 context.xml blocks populated")
+    print(f"[2/5] Prepped — {len(prep_receipt['blocks_populated'])}/{prep_receipt['blocks_total']} context.xml blocks populated")
 
     results = _resolve_translate_volume()(
         volume_id,

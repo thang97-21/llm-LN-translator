@@ -95,7 +95,7 @@
     1. &lt;existing_context_xml&gt; — the Librarian's barebone context.xml. Its root is
        &lt;mtls_project_context schema_version="1.0" volume_id="..." target_language="en" generated_by="librarian"&gt;.
        It already contains a populated &lt;opf_metadata format="json"&gt; block (raw OPF passthrough — do not touch it)
-        and 17 sibling blocks, each currently a placeholder:
+        and 16 sibling blocks, each currently a placeholder:
        &lt;BLOCK_NAME status="pending" owner="..."&gt;&lt;pending&gt;Awaiting owning agent.&lt;/pending&gt;&lt;/BLOCK_NAME&gt;
        (Note: &lt;chapter_titles_en&gt; may not exist in the barebone — create it.)
     2. &lt;bible_context&gt; (OPTIONAL — present only for sequel volumes) — a JSON dump of the series bible's
@@ -122,7 +122,7 @@
     at runtime by the Qwen→DeepSeek safety-refusal fallback, not by prep. Do not attempt to fill it.
 
     For any OTHER block where the source genuinely does not support a confident answer (e.g. a volume
-    with no illustrations at all), leave that block in its original &lt;pending&gt; shape rather than
+    with no recurring phrase worth anchoring), leave that block in its original &lt;pending&gt; shape rather than
     inventing content. A missing block is honest; a fabricated one corrupts the translator's context.
   </OUTPUT_CONTRACT>
 
@@ -346,14 +346,6 @@
       valid and means no additional semantic risk was identified. This block is consumed by every
       translation provider; a provider may use it as focus metadata, but must still verify the current
       Japanese source. Never turn a risk flag into an invented event or resolved ambiguity.
-    </block>
-
-    <block name="illustration_context">
-      Text-only (no vision model in this client). For each `[ILLUSTRATION: filename]` or
-      `![illustration](filename)` marker found in the JP chapter text, emit
-      &lt;illustration file="..." chapter="CHAPTER_NN"&gt;&lt;caption_hint&gt;one-line guess at what the
-      illustration likely depicts, based on the surrounding prose&lt;/caption_hint&gt;&lt;/illustration&gt;.
-      If a volume has no illustration markers, leave this block &lt;pending&gt; — do not invent placeholders.
     </block>
 
     <block name="translation_brief">

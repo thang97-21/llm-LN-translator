@@ -3,7 +3,7 @@ Block-specific prompt assembly for the cache-warmed parallel prep path.
 
 Reuses ROLE / LOCALIZATION_POLICY / BLOCK_SCHEMA text straight out of
 src/Deepseek/prompt/prep_prompt_deepseek_en.xml (the unified path's prompt) instead of
-re-authoring 16 blocks' worth of instructions a second time — one drift
+re-authoring 15 blocks' worth of instructions a second time — one drift
 surface is enough. See PARALLEL_PREP_GUIDE.md §3 for why the system prompt
 below must be byte-identical across EVERY call in a run, Pro's included: the
 block-specific instruction is the one thing allowed to vary, so it lives
@@ -36,7 +36,7 @@ from typing import Dict, Tuple
 from src.Deepseek.common.config import PIPELINE_ROOT, get_config_section
 
 # ══════════════════════════════════════════════════════════════════════════
-# Block ownership — must sum to the 16 fillable blocks in the barebone
+# Block ownership — must sum to the 15 fillable blocks in the barebone
 # context.xml (character_attribute_anchors is the one block no lightweight
 # client here ever touches; see prep_prompt_deepseek_en.xml OUTPUT_CONTRACT).
 # ══════════════════════════════════════════════════════════════════════════
@@ -56,7 +56,6 @@ FLASH_BLOCKS: Tuple[str, ...] = (
     "eps_signals",
     "scene_plans",
     "chapter_signals",
-    "illustration_context",
     "translation_brief",
 )
 
@@ -86,7 +85,6 @@ MULTITURN_BLOCK_ORDER: Tuple[str, ...] = (
     "scene_plans",
     "eps_signals",
     "chapter_signals",
-    "illustration_context",
     "translation_brief",
 )
 
@@ -233,7 +231,7 @@ def build_shared_system_prompt() -> str:
         "Return ONLY those top-level XML element(s), back to back if more than one, no markdown "
         "fences, no commentary, no document wrapper. The FIRST character of your response is "
         "`<`. If the source genuinely does not support a confident answer for a block (e.g. no "
-        "illustration markers in this volume), return that block in pending shape instead of "
+        "recurring phrase worth anchoring), return that block in pending shape instead of "
         "inventing content: <BLOCK_NAME status=\"pending\"><pending>reason</pending></BLOCK_NAME>. "
         "A missing block is honest; a fabricated one corrupts the translator's context.\n\n"
         "Read every chapter before writing any block — character_roster, name_map, and "
