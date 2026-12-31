@@ -11,7 +11,7 @@ import type { CapabilitySpec } from '../core/types.js';
 // here is a compile error, not a runtime shrug.
 
 export type Nav = 'dashboard' | 'workflows' | 'volumes' | 'advanced' | 'configuration' | 'console' | 'diagnostics';
-export type FormState = { spec: CapabilitySpec; values: FormValues; cursor: number; confirmation: 0 | 1 | 2; issues: readonly string[] };
+export type FormState = { spec: CapabilitySpec; values: FormValues; cursor: number; confirmation: 0 | 1 | 2; issues: readonly string[]; biblePrompt: 'create' | 'skip' | null };
 // Identified by the field's dot-path, not its position in whatever list is
 // currently visible — a save reloads configFields from disk mid-session,
 // and a search query could in principle reorder that list, so an index

@@ -31,6 +31,10 @@ compile_reference_payloads = None
 REFERENCE_VALIDATOR_AVAILABLE = False
 
 
+class LibrarianError(RuntimeError):
+    """An EPUB extraction failure that callers can report without a traceback."""
+
+
 @dataclass
 class ChapterEntry:
     """Chapter entry for manifest."""
@@ -221,7 +225,7 @@ class LibrarianAgent:
         extraction = extractor.extract(epub_path, volume_id, force_rerun=force_rerun)
 
         if not extraction.success:
-            raise RuntimeError(f"EPUB extraction failed: {extraction.error}")
+            raise LibrarianError(extraction.error)
 
         volume_id = extraction.volume_id
         work_dir = extraction.work_dir
@@ -381,6 +385,8 @@ class LibrarianAgent:
                 converter,
                 publisher=publisher_name
             )
+        if not any(chapter.word_count for chapter in chapters):
+            raise LibrarianError("No readable chapters found; no manifest was written.")
         print(f"     Converted {len(chapters)} chapters")
 
         # Post-process: Check for Kodansha heading-based splitting
@@ -746,6 +752,11 @@ class LibrarianAgent:
 
                 print(f"     [OK] {filename} -> {md_filename}")
 
+            except UnicodeDecodeError as exc:
+                raise LibrarianError(
+                    f"Cannot read {xhtml_path.name} as UTF-8 XHTML. "
+                    "The EPUB payload is damaged or protected; use a verified, readable EPUB."
+                ) from exc
             except Exception as e:
                 print(f"     [FAIL] {filename}: {e}")
 
@@ -944,6 +955,11 @@ class LibrarianAgent:
                 files_str = f"{len(file_list)} files" if len(file_list) > 1 else "1 file"
                 print(f"     [OK] {chapter_title[:40]}... ({files_str}) -> {md_filename}")
 
+            except UnicodeDecodeError as exc:
+                raise LibrarianError(
+                    f"Cannot read {xhtml_path.name} as UTF-8 XHTML. "
+                    "The EPUB payload is damaged or protected; use a verified, readable EPUB."
+                ) from exc
             except Exception as e:
                 print(f"     [FAIL] {chapter_title}: {e}")
 
@@ -1279,6 +1295,11 @@ class LibrarianAgent:
                 files_str = f"{len(file_list)} files" if len(file_list) > 1 else "1 file"
                 print(f"     [OK] {chapter_title[:40]}... ({files_str}) -> {md_filename}")
 
+            except UnicodeDecodeError as exc:
+                raise LibrarianError(
+                    f"Cannot read {xhtml_path.name} as UTF-8 XHTML. "
+                    "The EPUB payload is damaged or protected; use a verified, readable EPUB."
+                ) from exc
             except Exception as e:
                 print(f"     [FAIL] {chapter_title}: {e}")
 
@@ -1816,6 +1837,14 @@ class LibrarianAgent:
             r'^\s*#{1,6}\s*(あとがき|後書き|後書|後記|Afterword|AFTERWORD)\s*$',
             re.IGNORECASE,
         )
+        # Publishers that style the title with layout CSS instead of <h*> tags
+        # leave a bare marker line. Require prose after it, so a stray mention
+        # (e.g. a contents listing) does not trigger a split.
+        bare_pattern = re.compile(
+            r'^\s*(あとがき|後書き|後書|後記|Afterword)\s*$',
+            re.IGNORECASE,
+        )
+        min_bare_body_chars = 200
         illustration_pattern = re.compile(r'!\[illustration\]\(([^)]+)\)')
 
         def _extract_illustrations(markdown_text: str) -> List[str]:
@@ -1844,6 +1873,11 @@ class LibrarianAgent:
                 if idx == 0:
                     continue
                 if heading_pattern.match(line):
+                    split_line_index = idx
+                    break
+                bare = bare_pattern.match(line)
+                if bare and len("".join(lines[idx + 1:]).strip()) >= min_bare_body_chars:
+                    lines[idx] = f"# {bare.group(1)}"
                     split_line_index = idx
                     break
 
@@ -3242,7 +3276,7 @@ class LibrarianAgent:
         opf_metadata: Dict[str, Any],
         target_lang: str,
     ) -> None:
-        """Write the 12-block context shell owned by the preparation agents."""
+        """Write the 13-block context shell owned by the preparation agents."""
         block_owners = (
             ("volume_identity", "metadata_processor"),
             ("world_setting", "metadata_processor"),
@@ -3252,6 +3286,7 @@ class LibrarianAgent:
             ("relationship_graph", "metadata_processor"),
             ("verbatim_anchors", "series_continuity"),
             ("chapter_titles_en", "metadata_processor"),
+            ("ateji_ledger", "metadata_processor"),
             ("chapter_plan", "scene_planner"),
             ("translation_brief", "translation_brief_agent"),
             ("character_attribute_anchors", "metadata_processor"),
@@ -3558,14 +3593,17 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    manifest = run_librarian(
-        epub_path=args.epub,
-        volume_id=args.volume_id,
-        work_base=args.work_dir,
-        source_lang=args.source_lang,
-        target_lang=args.target_lang,
-        validate_references=args.ref_validate,
-        force_rerun=args.force_rerun,
-    )
+    try:
+        manifest = run_librarian(
+            epub_path=args.epub,
+            volume_id=args.volume_id,
+            work_base=args.work_dir,
+            source_lang=args.source_lang,
+            target_lang=args.target_lang,
+            validate_references=args.ref_validate,
+            force_rerun=args.force_rerun,
+        )
+    except LibrarianError as exc:
+        parser.exit(1, f"EPUB extraction failed: {exc}\n")
 
     print(f"\nManifest saved to: {manifest.volume_id}/manifest.json")

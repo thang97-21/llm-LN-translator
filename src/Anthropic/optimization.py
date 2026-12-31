@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from src.Deepseek.common.chapter_signals import HIGH_RISK_SIGNALS
+from src.Deepseek.common.chapter_signals import high_risk_names
 from src.Deepseek.common.voice_modes import describe_contraction_by_mode
 
 _EPS_GUIDANCE = {
@@ -57,7 +57,7 @@ def build_advisor_guidance(
     Two independent parts, either of which may be empty:
 
     1. **Uncertainty nudge** — "" when the chapter has neither a WARM/HOT
-       eps_band nor a chapter_signals entry drawn from HIGH_RISK_SIGNALS.
+       eps_band nor anything high_risk_names() counts.
        Reinforcement layered onto Layer 1's escalation block, not the trigger.
 
     2. **Review request** — emitted whenever ``previous_chapter_id`` is given.
@@ -82,12 +82,7 @@ def build_advisor_guidance(
     """
     parts: List[str] = []
 
-    signals = (record or {}).get("signals") or []
-    high_risk = sorted({
-        str(signal.get("name") or "")
-        for signal in signals
-        if isinstance(signal, dict) and signal.get("name") in HIGH_RISK_SIGNALS
-    })
+    high_risk = sorted(high_risk_names(record))
     band = str(eps_band or "").upper()
     if band in ("WARM", "HOT") or high_risk:
         reasons = []

@@ -100,23 +100,31 @@ class BatchLedger:
         return next((entry for entry in self.batches if entry.get("job_name") == job_name), None)
 
     def record_submitted(
-        self, job_name: str, *, wave: int, chapter_ids: List[str], src_kind: str, cache_name: str = ""
+        self,
+        job_name: str,
+        *,
+        wave: int,
+        chapter_ids: List[str],
+        src_kind: str,
+        cache_name: str = "",
+        signatures: Optional[Dict[str, str]] = None,
     ) -> None:
-        self.batches.append(
-            {
-                "job_name": job_name,
-                "wave": int(wave),
-                # Submission order, kept as the last-resort key when a result
-                # comes back with no metadata at all.
-                "chapter_ids": list(chapter_ids),
-                "src_kind": src_kind,
-                "cache_name": cache_name,
-                "submitted_at": _now(),
-                "status": "submitted",
-                "resolved_at": None,
-                "note": "",
-            }
-        )
+        entry: Dict[str, Any] = {
+            "job_name": job_name,
+            "wave": int(wave),
+            # Submission order, kept as the last-resort key when a result
+            # comes back with no metadata at all.
+            "chapter_ids": list(chapter_ids),
+            "src_kind": src_kind,
+            "cache_name": cache_name,
+            "submitted_at": _now(),
+            "status": "submitted",
+            "resolved_at": None,
+            "note": "",
+        }
+        if signatures is not None:
+            entry["signatures"] = dict(signatures)
+        self.batches.append(entry)
         self._save()
         logger.info("[GEMINI-BATCH] recorded %s (wave %d, %d chapters, %s) in %s",
                     job_name, wave, len(chapter_ids), src_kind, self.path)
@@ -142,6 +150,18 @@ class BatchLedger:
             key=lambda entry: (int(entry.get("wave") or 0), str(entry.get("submitted_at") or "")),
         )
 
+    def recoverable_batches(self) -> List[Dict[str, Any]]:
+        """Jobs that may still yield usable results (submitted or succeeded)."""
+        return sorted(
+            (
+                entry
+                for entry in self.batches
+                if entry.get("status") == "submitted"
+                or (entry.get("status") == "ended" and entry.get("note") == "JOB_STATE_SUCCEEDED")
+            ),
+            key=lambda entry: (int(entry.get("wave") or 0), str(entry.get("submitted_at") or "")),
+        )
+
 
 def build_inline_request(neutral: Dict[str, Any], key: str) -> Dict[str, Any]:
     """SDK-shaped inline request (``types.InlinedRequest`` fields)."""
@@ -154,10 +174,18 @@ def build_inline_request(neutral: Dict[str, Any], key: str) -> Dict[str, Any]:
         config["max_output_tokens"] = int(neutral["max_output_tokens"])
     thinking: Dict[str, Any] = {"include_thoughts": bool(neutral.get("include_thoughts", True))}
     if neutral.get("thinking_level"):
-        thinking["thinking_level"] = neutral["thinking_level"]
+        # generateContent uses uppercase enum values. New levels may arrive
+        # before the installed SDK names them, so don't rely on enum coercion.
+        thinking["thinking_level"] = str(neutral["thinking_level"]).upper()
     config["thinking_config"] = thinking
     if neutral.get("safety_settings"):
         config["safety_settings"] = neutral["safety_settings"]
+    if neutral.get("response_mime_type"):
+        config["response_mime_type"] = str(neutral["response_mime_type"])
+    if neutral.get("response_json_schema") is not None:
+        config["response_json_schema"] = neutral["response_json_schema"]
+    if neutral.get("google_search") and not neutral.get("cached_content"):
+        config["tools"] = [{"google_search": {}}]
     return {"contents": neutral["contents"], "config": config, "metadata": {"key": key}}
 
 
@@ -175,11 +203,17 @@ def build_jsonl_line(neutral: Dict[str, Any], key: str) -> Dict[str, Any]:
         generation["thinkingConfig"]["thinkingLevel"] = str(neutral["thinking_level"]).upper()
     if neutral.get("max_output_tokens"):
         generation["maxOutputTokens"] = int(neutral["max_output_tokens"])
+    if neutral.get("response_mime_type"):
+        generation["responseMimeType"] = str(neutral["response_mime_type"])
+    if neutral.get("response_json_schema") is not None:
+        generation["responseJsonSchema"] = neutral["response_json_schema"]
     request["generationConfig"] = generation
     if neutral.get("safety_settings"):
         request["safetySettings"] = [
             {"category": item["category"], "threshold": item["threshold"]} for item in neutral["safety_settings"]
         ]
+    if neutral.get("google_search") and not neutral.get("cached_content"):
+        request["tools"] = [{"googleSearch": {}}]
     return {"key": key, "request": request}
 
 

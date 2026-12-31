@@ -5,6 +5,8 @@ const volume: FieldSpec = { key: 'volume_id', label: 'Volume', kind: 'volume', r
 const epub: FieldSpec = { key: 'epub_path', label: 'EPUB', kind: 'epub', required: true, positional: true, projectScoped: true };
 const volumeId: FieldSpec = { key: 'volume_id_override', label: 'Volume ID override', kind: 'text', cliFlag: '--volume-id' };
 const seriesId: FieldSpec = { key: 'series_id', label: 'Series ID', kind: 'text', cliFlag: '--series-id' };
+const createBible: FieldSpec = { key: 'create_bible', label: 'Create new bible from prequel if missing', kind: 'boolean', cliFlag: '--create-bible', defaultValue: false };
+const prequelVolumes: FieldSpec = { key: 'prequel_volumes', label: 'Prequel volume ID(s) override (blank = auto-detect)', kind: 'string-list', cliFlag: '--prequel-volumes' };
 // Developer flag — see DeveloperPanel (App.tsx) for the Dashboard-level
 // default toggle. 'paid' risk stays on the capability regardless of this
 // field's value: the field only affects what THIS launch does, and
@@ -42,12 +44,12 @@ const mcpEmitXtc: FieldSpec = { key: 'emit_xtc', label: 'Also emit XTC (blank = 
 
 export const CLI_CAPABILITIES: readonly CapabilitySpec[] = [
   { id: 'extract', label: 'Extract EPUB', detail: 'Extract an EPUB and create its working volume. Re-running creates a NEW volume ID; the existing workspace is never overwritten.', group: 'Workflows', route: { transport: 'cli', command: 'extract' }, fields: [epub, volumeId], risk: 'write' },
-  { id: 'prep', label: 'Prep Volume', detail: 'Build context.xml through a paid DeepSeek preparation call.', group: 'Workflows', route: { transport: 'cli', command: 'prep' }, fields: [volume, seriesId], risk: 'paid' },
+  { id: 'prep', label: 'Prep Volume', detail: 'Build context.xml through the active prep provider, confirming series bible continuity or generating a missing bible from translated prequel chapters.', group: 'Workflows', route: { transport: 'cli', command: 'prep' }, fields: [volume, seriesId, createBible, prequelVolumes], risk: 'paid' },
   { id: 'translate', label: 'Translate Volume', detail: 'Translate selected chapters, or every pending chapter when none are chosen.', group: 'Workflows', route: { transport: 'cli', command: 'translate' }, fields: [volume, { key: 'chapters', label: 'Chapters', kind: 'chapter-list', cliFlag: '--chapters' }, dryRun], risk: 'paid' },
   { id: 'retry_refused', label: 'Retry Refused Chapters', detail: 'Find refused chapters and re-submit them one at a time using Translation → Retry Model, independently of the normal translator. The cross-provider safety fallback is off: a refusal stays a refusal and is reported as one.', group: 'Workflows', route: { transport: 'cli', command: 'retry-refused' }, fields: [volume, dryRun], risk: 'paid' },
   { id: 'qc', label: 'QC Volume', detail: 'Run the read-only filesystem quality gate.', group: 'Workflows', route: { transport: 'cli', command: 'qc' }, fields: [volume], risk: 'read' },
   { id: 'build', label: 'Build EPUB', detail: 'Package translated chapters into an EPUB.', group: 'Workflows', route: { transport: 'cli', command: 'build' }, fields: [volume, { key: 'output', label: 'Output filename', kind: 'text', cliFlag: '--output' }, buildDryRun, buildProfile, buildEmitXtc], risk: 'write' },
-  { id: 'run', label: 'Full Pipeline', detail: 'Extract, prep, translate, QC, and build as one canonical CLI workflow. Re-running creates a NEW volume ID; the existing workspace is never overwritten.', group: 'Workflows', route: { transport: 'cli', command: 'run' }, fields: [epub, volumeId, seriesId], risk: 'paid' },
+  { id: 'run', label: 'Full Pipeline', detail: 'Extract, prep, translate, QC, and build as one canonical CLI workflow. Re-running creates a NEW volume ID; the existing workspace is never overwritten.', group: 'Workflows', route: { transport: 'cli', command: 'run' }, fields: [epub, volumeId, seriesId, createBible], risk: 'paid' },
 ];
 
 type ToolOverlay = Omit<CapabilitySpec, 'route' | 'available' | 'unavailableReason'> & { route: McpRoute };
@@ -68,7 +70,7 @@ export const MCP_TOOL_OVERLAY: readonly ToolOverlay[] = [
   { id: 'catalog_images', label: 'Catalog images', detail: 'Inventory extracted EPUB images.', group: 'Librarian', route: { transport: 'mcp', tool: 'catalog_images' }, fields: [projectPath('epub_dir', 'EPUB directory'), text('publisher', 'Publisher')], risk: 'read' },
   { id: 'split_content', label: 'Split content', detail: 'Split supplied content into token-bounded parts.', group: 'Librarian', route: { transport: 'mcp', tool: 'split_content' }, fields: [{ key: 'spine_items', label: 'Spine items JSON', kind: 'json-array' }, { key: 'content', label: 'Content', kind: 'multiline' }, integer('max_tokens', 'Maximum tokens', '2000'), integer('min_tokens', 'Minimum tokens', '800')], risk: 'read' },
   { id: 'run_librarian', label: 'Run Librarian', detail: 'Extract and return a manifest.', group: 'Librarian', route: { transport: 'mcp', tool: 'run_librarian' }, fields: [projectPath('epub_path', 'EPUB'), text('volume_id', 'Volume ID'), { key: 'source_lang', label: 'Source language', kind: 'enum', choices: ['ja'], defaultValue: 'ja' }, { key: 'target_lang', label: 'Target language', kind: 'enum', choices: ['en'], defaultValue: 'en' }], risk: 'write' },
-  { id: 'prep_volume', label: 'Prep volume', detail: 'Build context.xml through DeepSeek.', group: 'Prep', route: { transport: 'mcp', tool: 'prep_volume' }, fields: [volume, text('series_id', 'Series ID')], risk: 'paid' },
+  { id: 'prep_volume', label: 'Prep volume', detail: 'Build context.xml through the configured prep provider.', group: 'Prep', route: { transport: 'mcp', tool: 'prep_volume' }, fields: [volume, text('series_id', 'Series ID'), bool('create_bible_if_missing', 'Create new bible from prequel if missing')], risk: 'paid' },
   { id: 'translate_chapter', label: 'Translate chapter', detail: 'Translate one selected JP chapter through the provider selected in config.yaml.', group: 'Translator', route: { transport: 'mcp', tool: 'translate_chapter' }, fields: [volume, { key: 'chapter_id', label: 'Chapter', kind: 'chapter-list', required: true }, bool('dry_run', 'Dry Run (assemble payload, send nothing)')], risk: 'paid' },
   { id: 'run_translator', label: 'Run translator', detail: 'Translate selected or all JP chapters through the provider selected in config.yaml.', group: 'Translator', route: { transport: 'mcp', tool: 'run_translator' }, fields: [volume, { key: 'chapters', label: 'Chapters', kind: 'chapter-list' }, bool('dry_run', 'Dry Run (assemble payload, send nothing)')], risk: 'paid' },
   { id: 'qc_volume', label: 'QC volume', detail: 'Run read-only filesystem QC.', group: 'QC', route: { transport: 'mcp', tool: 'qc_volume' }, fields: [volume], risk: 'read' },
@@ -156,7 +158,7 @@ export function serializeCli(spec: CapabilitySpec, values: FormValues): string[]
       // went through serializeMcp instead, which already handles kind ===
       // 'boolean' correctly — this was a latent gap, not a regression.
       if (field.kind === 'boolean') continue;
-      if (field.kind === 'chapter-list') argv.push(...String(value).split(',').map((part) => part.trim()).filter(Boolean));
+      if (field.kind === 'chapter-list' || field.kind === 'string-list') argv.push(...String(value).split(',').map((part) => part.trim()).filter(Boolean));
       else argv.push(String(value));
     }
   }

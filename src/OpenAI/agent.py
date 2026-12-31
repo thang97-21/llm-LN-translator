@@ -838,6 +838,10 @@ class OpenAITranslator:
                 continue
             if response.termination == LLMTermination.REFUSED:
                 try:
+                    # Stamp what this run has finished so far: the handoff
+                    # inherits only accepted chapters, and the run's own stamp
+                    # comes at the end.
+                    _update_manifest_after_translation(self.work_dir, set(written))
                     text = self._safety_fallback_translate(
                         path,
                         chapter_id,

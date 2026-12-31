@@ -46,7 +46,7 @@ CONTEXT_XML_BLOCKS: Tuple[str, ...] = (
     "relationship_graph", "verbatim_anchors", "character_attribute_anchors",
     "voice_fingerprints", "cultural_glossary", "eps_arc_tracker", "eps_signals",
     "scene_plans", "illustration_context", "translation_brief",
-    "chapter_titles_en", "validation_audit",
+    "chapter_titles_en", "validation_audit", "ateji_ledger",
 )
 
 # INTERNAL_REASONING's 7 stages (master_prompt_deepseek_en.xml lines 439-451),

@@ -8,9 +8,17 @@ from typing import Any, Dict
 from src.Deepseek.common.config import PIPELINE_ROOT, get_config_section
 
 
-def get_gemini_config() -> Dict[str, Any]:
+def get_gemini_config(source_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Return the isolated ``translation.gemini`` configuration block."""
+    if source_config is not None:
+        return source_config
     return get_config_section("translation").get("gemini", {}) or {}
+
+
+def get_gemini_prep_config(source_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Return the isolated ``prep.gemini`` configuration block."""
+    prep_config = source_config if source_config is not None else get_config_section("prep")
+    return prep_config.get("gemini", {}) or {}
 
 
 def get_gemini_prompt_path() -> Path:
@@ -67,3 +75,8 @@ def get_gemini_long_decode_config() -> Dict[str, Any]:
 
 def get_gemini_telemetry_config() -> Dict[str, Any]:
     return get_gemini_config().get("telemetry", {}) or {}
+
+
+def get_gemini_grounding_config() -> Dict[str, Any]:
+    """Server-side grounding configuration (built-in Google Search tool)."""
+    return get_gemini_config().get("grounding", {}) or {}

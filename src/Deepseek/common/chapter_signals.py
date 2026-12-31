@@ -11,6 +11,8 @@ import re
 from typing import Any, Dict, List, Optional
 from xml.etree import ElementTree as ET
 
+from src.Deepseek.common.ateji import guidance_lines, ledger_by_chapter
+
 ASTRA_EFFORT_ORDER = ("none", "low", "medium", "high", "xhigh", "max")
 
 _SIGNAL_ALIASES = {
@@ -53,11 +55,23 @@ def chapter_qualifies_for_tools(record: Optional[Dict[str, Any]], eps_band: str)
     OR. EPS band alone never qualifies.
     """
     signals = (record or {}).get("signals") or []
-    names = {str(s.get("name") or "") for s in signals if isinstance(s, dict)}
-    if "subculture_reference" in names:
+    if any(isinstance(s, dict) and s.get("name") == "subculture_reference" for s in signals):
         return True
     band = str(eps_band or "").upper()
-    return band in ("WARM", "HOT") and bool(names & HIGH_RISK_SIGNALS)
+    return band in ("WARM", "HOT") and bool(high_risk_names(record))
+
+
+def high_risk_names(record: Optional[Dict[str, Any]]) -> set[str]:
+    """The signals that justify extra spend on this chapter. Ateji counts only when it
+    matters: weight A in the ledger, or an older signal marked high or critical."""
+    names = set()
+    for s in (record or {}).get("signals") or []:
+        name = str(s.get("name") or "") if isinstance(s, dict) else ""
+        if name in HIGH_RISK_SIGNALS and (name != "ateji" or s.get("severity") in ("high", "critical")):
+            names.add(name)
+    if any(e.get("weight") == "A" for e in (record or {}).get("ateji") or []):
+        names.add("ateji")
+    return names
 
 
 def parse_chapter_signals(context_xml: Optional[str]) -> Dict[str, Dict[str, Any]]:
@@ -70,11 +84,9 @@ def parse_chapter_signals(context_xml: Optional[str]) -> Dict[str, Dict[str, Any
     """
     root = _parse(context_xml)
     block = root.find("chapter_signals") if root is not None else None
-    if block is None:
-        return {}
 
     chapters: Dict[str, Dict[str, Any]] = {}
-    for chapter in block.findall("chapter"):
+    for chapter in block.findall("chapter") if block is not None else ():
         chapter_id = (chapter.get("id") or "").strip()
         if not chapter_id or (chapter.get("status") or "").strip().lower() == "pending":
             continue
@@ -123,6 +135,8 @@ def parse_chapter_signals(context_xml: Optional[str]) -> Dict[str, Dict[str, Any
             "signals": _dedupe_signals(signals),
             "speakers": _dedupe_speakers(speakers),
         }
+    for chapter_id, ledger in ledger_by_chapter(root).items():
+        chapters.setdefault(chapter_id, {"signals": [], "speakers": []}).update(ledger)
     return chapters
 
 
@@ -132,7 +146,8 @@ def build_chapter_signal_guidance(record: Optional[Dict[str, Any]]) -> str:
         return ""
     signals = record.get("signals") or []
     speakers = record.get("speakers") or []
-    if not signals and not speakers:
+    ateji = guidance_lines(record)
+    if not signals and not speakers and not ateji:
         return ""
 
     lines = [
@@ -150,6 +165,7 @@ def build_chapter_signal_guidance(record: Optional[Dict[str, Any]]) -> str:
             profile = speaker.get("voice_profile")
             rendered.append(f"{speaker['name']} [{profile}]" if profile else speaker["name"])
         lines.append("- active speakers: " + ", ".join(rendered))
+    lines.extend(ateji)
     lines.append("Preserve source ambiguity and keep distinct active voice fingerprints separate.")
     lines.append("</chapter_signal_guidance>")
     return "\n".join(lines)
@@ -173,7 +189,7 @@ def select_reasoning_effort(
 
     signals = record.get("signals") if record else []
     signals = signals if isinstance(signals, list) else []
-    names = {str(signal.get("name") or "") for signal in signals if isinstance(signal, dict)}
+    names = high_risk_names(record)
     severities = {
         str(signal.get("severity") or "").lower()
         for signal in signals
@@ -195,7 +211,7 @@ def select_reasoning_effort(
         required = "max"
     elif names & _HIGH_RISK_SIGNALS or "high" in severities:
         required = "high"
-    elif "medium" in severities:
+    elif "medium" in severities or (record or {}).get("ateji"):
         required = "medium"
     else:
         required = "low"
@@ -264,6 +280,7 @@ def _dedupe_speakers(speakers: List[Dict[str, str]]) -> List[Dict[str, str]]:
 __all__ = [
     "ASTRA_EFFORT_ORDER",
     "build_chapter_signal_guidance",
+    "high_risk_names",
     "normalize_reasoning_effort",
     "parse_chapter_signals",
     "select_reasoning_effort",

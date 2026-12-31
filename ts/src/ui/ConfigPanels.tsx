@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Box, Text } from 'ink';
 import stringWidth from 'string-width';
-import type { ConfigLine } from '../core/types.js';
+import type { ConfigLine, PrepBiblePreflight, VolumeSummary } from '../core/types.js';
 import type { ConfigFieldState } from '../core/configFile.js';
-import { activeProvider, buildConfigRenderLines, formatConfigValue } from '../core/configSchema.js';
+import { activePrepProvider, activeProvider, buildConfigRenderLines, formatConfigValue } from '../core/configSchema.js';
 import { PROOFREADING_PATHS, proofreadingState } from '../core/proofreading.js';
 import { translationPricingStatus, usdPerMillion } from '../core/pricing.js';
 import { boolStateColor, toneColor } from './components.js';
@@ -11,7 +11,7 @@ import { padCell } from './table.js';
 import type { ConfigEditState, ConfigStatus } from './workspaceMachine.js';
 
 export function RuntimeConfigPanel({ lines, offset, rows }: { lines: readonly ConfigLine[]; offset: number; rows: number }) {
-  const viewport = Math.max(3, rows - 14);
+  const viewport = Math.max(3, rows - 30);
   const start = Math.max(0, Math.min(Math.max(0, lines.length - viewport), offset));
   const visible = lines.slice(start, start + viewport);
   const sectionCount = lines.filter((line) => line.kind === 'group').length;
@@ -74,6 +74,31 @@ export function ProofreadingPanel({ fields, notice }: { fields: readonly ConfigF
   </Box>;
 }
 
+export function SeriesBiblePanel({ volume, preflight }: { volume: VolumeSummary | null; preflight: PrepBiblePreflight | null }) {
+  const confirmed = volume?.bible?.confirmedLoaded ? volume.bible : null;
+  const matched = !confirmed ? preflight?.matchedBible ?? null : null;
+  const hasPrequels = !confirmed && !matched && Boolean(preflight && preflight.prequels.length > 0);
+  const statusText = confirmed
+    ? 'CONFIRMED LOADED'
+    : matched
+      ? 'MATCHED IN BIBLES/ (READY FOR PREP)'
+      : hasPrequels
+        ? 'NOT CREATED — PREQUEL ON DISK'
+        : 'NONE LOADED';
+  const tone = confirmed ? 'good' : matched ? 'active' : hasPrequels ? 'warn' : 'neutral';
+  return <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={toneColor(tone)} paddingX={1}>
+    <Text bold>Series Bible (Prep Continuity) · <Text color={toneColor(tone)}>{statusText}</Text></Text>
+    <Text color="gray" wrap="truncate-end">  Book: {volume ? volume.title : '(no volume in work/)'}</Text>
+    {confirmed ? <Text color="green" wrap="truncate-end">  Loaded bible: {confirmed.label}</Text> : null}
+    {matched ? <Text color="cyan" wrap="truncate-end">  Target bible: {matched.label}</Text> : null}
+    {hasPrequels && preflight ? <>
+      <Text color="yellow" wrap="truncate-end">  Prequel on disk: {preflight.prequels.map((item) => `${item.volumeNumber !== null ? `Vol.${item.volumeNumber} ` : ''}${item.title} (${item.enChapterCount} EN ch.)`).join(', ')}</Text>
+      {preflight.previewNewBibleLabel ? <Text color="cyan" wrap="truncate-end">  New bible key:  {preflight.previewNewBibleLabel} ({preflight.totalPrequelEnChapters} translated chapters ready to bind)</Text> : null}
+    </> : null}
+    <Text color="gray" wrap="truncate-end">  Press b to open Prep Volume{hasPrequels ? ' (pre-armed to generate new bible from prequel)' : ''} · Switch books in Volumes.</Text>
+  </Box>;
+}
+
 // Session-only toggles — deliberately NOT config.yaml fields. This is "what
 // should the NEXT launch form default to," not "what should the pipeline
 // permanently do" (that's what the Configuration screen is for). Living here
@@ -96,6 +121,7 @@ export function ConfigurationPanel({ fields, cursor, rows, edit, status, query }
   // label still overruns.
   const labelWidth = useMemo(() => Math.min(32, fields.reduce((max, field) => Math.max(max, stringWidth(field.label)), 0)), [fields]);
   const provider = activeProvider(fields);
+  const prepProvider = activePrepProvider(fields);
   const viewport = Math.max(6, rows - 10);
   const targetLine = renderLines.findIndex((line) => line.kind === 'field' && line.fieldIndex === cursor);
   const start = Math.max(0, Math.min(Math.max(0, renderLines.length - viewport), targetLine < 0 ? 0 : targetLine - Math.floor(viewport / 2)));
@@ -103,7 +129,7 @@ export function ConfigurationPanel({ fields, cursor, rows, edit, status, query }
   if (!fields.length) return <Box flexDirection="column"><Text bold>Configuration · config.yaml</Text><Text color="yellow">Nothing matches.</Text></Box>;
   return <Box flexDirection="column">
     <Text bold>Configuration · config.yaml{query ? <Text color="cyan"> · search: {query}</Text> : null}</Text>
-    <Text color="gray">{fields.length} settings · Provider: {provider || '—'} · Enter edits/toggles · Space toggles · Esc cancels edit</Text>
+    <Text color="gray">{fields.length} settings · Prep: {prepProvider || '—'} · Translation: {provider || '—'} · Enter edits/toggles · Space toggles · Esc cancels edit</Text>
     {visible.map((line, index) => {
       const key = `${start + index}`;
       if (line.kind === 'gap') return <Text key={key}> </Text>;

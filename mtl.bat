@@ -53,20 +53,10 @@ exit /b 1
 
 :found_python
 
-"%PYTHON_CMD%" -c "import anthropic, yaml, dotenv, lxml, bs4, PIL, tiktoken" >nul 2>&1
+"%PYTHON_CMD%" "%SCRIPT_DIR%scripts\ensure_deps.py" --quiet
 if %ERRORLEVEL% neq 0 (
-    echo Installing required dependencies...
-    "%PYTHON_CMD%" -m pip install -r "%SCRIPT_DIR%requirements.txt" -q
-    "%PYTHON_CMD%" -c "import anthropic, yaml, dotenv, lxml, bs4, PIL, tiktoken" >nul 2>&1
-    if %ERRORLEVEL% neq 0 (
-        echo.
-        echo ERROR: Failed to install dependencies.
-        echo Please run: "%PYTHON_CMD%" -m pip install -r "%SCRIPT_DIR%requirements.txt"
-        echo.
-        pause
-        exit /b 1
-    )
-    echo Dependencies installed.
+    pause
+    exit /b 1
 )
 
 "%PYTHON_CMD%" "%SCRIPT_DIR%scripts\mtl.py" %*

@@ -71,6 +71,46 @@ p {
   margin: 0.35em 1em;
 }
 
+/* SNS / LINE messaging threads. Flat class selectors and whitelisted properties only. */
+.sns-thread {
+  text-indent: 0;
+  margin: 0.75em 0 0.75em 1em;
+}
+
+.sns-message {
+  text-indent: 0;
+  margin: 0.35em 0;
+  padding: 0 0 0 0.5em;
+}
+
+.sns-header {
+  text-indent: 0;
+  margin: 0;
+  text-align: left;
+  font-weight: bold;
+}
+
+.sns-sender {
+  font-weight: bold;
+}
+
+.sns-time {
+  font-style: italic;
+}
+
+.sns-line {
+  text-indent: 0;
+  margin: 0;
+  text-align: left;
+}
+
+.sns-meta {
+  text-indent: 0;
+  margin: 0.15em 0 0 0;
+  text-align: right;
+  font-style: italic;
+}
+
 /* Verse. Flat class selectors only (a descendant combinator never matches
    here) and shorthand padding, since the audit tokenises property names
    literally. No break-inside: the engine does not implement it, so declaring

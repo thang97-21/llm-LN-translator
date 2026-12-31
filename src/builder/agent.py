@@ -150,6 +150,13 @@ h1.post-header-title {
   margin-top: 1em;
 }
 
+h2 {
+  font-size: 1.2em;
+  margin: 1.2em 0 0.6em;
+  text-indent: 0;
+  page-break-after: avoid;
+}
+
 /* Paragraphs */
 p {
   text-indent: 1.5em;
@@ -160,10 +167,86 @@ p.noindent, section > div > p:first-of-type {
   text-indent: 0;
 }
 
-/* Blockquotes and lyric presentation */
+/* Blockquotes, SNS/LINE messaging, and lyric presentation */
+blockquote.blockquote {
+  text-indent: 0;
+  margin: 0.75em 1.25em;
+  padding-left: 0.75em;
+  border-left: 2px solid #bbbbbb;
+}
+
 p.blockquote {
   text-indent: 0;
-  margin: 0.35em 1.25em;
+  margin: 0.35em 0;
+}
+
+div.sns-thread {
+  text-indent: 0;
+  margin: 0.85em 0.25em;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 0.92em;
+  line-height: 1.45;
+  hyphens: none;
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  adobe-hyphenate: none;
+}
+
+div.sns-message {
+  text-indent: 0;
+  margin: 0.45em 0;
+  padding: 0.5em 0.85em;
+  border: 1px solid #9a9fa6;
+  border-color: rgba(128, 128, 128, 0.35);
+  border-radius: 0.85em;
+  background-color: #f4f5f6;
+  background-color: rgba(128, 128, 128, 0.10);
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+p.sns-header {
+  text-indent: 0;
+  margin: 0 0 0.2em 0;
+  font-size: 0.85em;
+  text-align: left;
+  hyphens: none;
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  adobe-hyphenate: none;
+}
+
+span.sns-sender {
+  font-weight: bold;
+}
+
+span.sns-time {
+  font-size: 0.9em;
+  opacity: 0.75;
+  margin-left: 0.4em;
+}
+
+p.sns-line {
+  text-indent: 0;
+  margin: 0;
+  text-align: left;
+  hyphens: none;
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  adobe-hyphenate: none;
+}
+
+p.sns-meta {
+  text-indent: 0;
+  margin: 0.25em 0 0 0;
+  font-size: 0.8em;
+  text-align: right;
+  opacity: 0.75;
+  hyphens: none;
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  adobe-hyphenate: none;
 }
 
 div.poem {
@@ -301,12 +384,17 @@ p.illustration {
   margin: 1em 0;
 }
 
+body.image-page {
+  margin: 0;
+  padding: 0;
+}
+
 p.kuchie-image {
   text-align: center;
   text-indent: 0;
   margin: 0;
   padding: 0;
-  height: 100vh;
+  line-height: 0;
 }
 
 /* Horizontal Kuchi-e (SVG-based) */
@@ -1865,19 +1953,43 @@ class BuilderAgent:
         md_content: str,
         include_header_illustrations: bool = False,
     ) -> List[str]:
-        """Convert markdown content to list of paragraphs."""
-        from src.Deepseek.common.config import ILLUSTRATION_PLACEHOLDER_PATTERN
+        """Convert markdown content to list of logical paragraph/block strings."""
+        from src.Deepseek.common.config import (
+            ILLUSTRATION_PLACEHOLDER_PATTERN,
+            MARKDOWN_IMAGE_PATTERN,
+            SCENE_BREAK_MARKER,
+        )
+        from .markdown_to_xhtml import (
+            ATX_HEADING_RE,
+            HTML_COMMENT_ONLY_RE,
+            STANDALONE_BR_RE,
+        )
 
         # Strip MTLS editor annotations before any further processing so they
         # never appear in EPUB output regardless of where they were placed.
         md_content = self._strip_editor_annotations(md_content)
 
         lines = md_content.split('\n')
-        paragraphs = []
+        paragraphs: List[str] = []
+        block_buf: List[str] = []
+        block_mode: Optional[str] = None  # "blockquote" | "structured" | None
         content_started = False  # Track if we've seen actual content yet
 
-        for line in lines:
-            line = line.strip()
+        def flush_block() -> None:
+            nonlocal block_buf, block_mode
+            if not block_buf:
+                block_mode = None
+                return
+            if len(block_buf) == 1:
+                paragraphs.append(block_buf[0].strip())
+            else:
+                paragraphs.append("\n".join(block_buf))
+            block_buf = []
+            block_mode = None
+
+        for raw_line in lines:
+            rstripped = raw_line.rstrip()
+            stripped = rstripped.strip()
 
             # A '# Title' line is the chapter's own H1 — already extracted
             # separately by _extract_chapter_h1_title, and if several
@@ -1888,11 +2000,13 @@ class BuilderAgent:
             # should ever print. Any other '##'+ line is a real sub-heading
             # (e.g. an embedded scene/episode title) and must reach the
             # XHTML converter instead of silently vanishing here.
-            if _CHAPTER_H1_RE.match(line) or _TITLE_CORRECTION_ANNOTATION_RE.match(line):
+            if _CHAPTER_H1_RE.match(stripped) or _TITLE_CORRECTION_ANNOTATION_RE.match(stripped):
+                flush_block()
                 continue
 
-            # Empty line = blank marker
-            if not line:
+            # Empty line = blank marker and block boundary
+            if not stripped:
+                flush_block()
                 # Count consecutive blanks to avoid infinite/huge gaps, but allow up to 5
                 blank_count = 0
                 for p in reversed(paragraphs):
@@ -1900,28 +2014,64 @@ class BuilderAgent:
                         blank_count += 1
                     else:
                         break
-                
+
                 if blank_count < 5:
                     paragraphs.append("<blank>")
                 continue
 
             # Check if this is a chapter-opening illustration (before any content)
             # These are decorative title cards with Japanese text that should be skipped
-            is_illustration = bool(re.search(ILLUSTRATION_PLACEHOLDER_PATTERN, line))
-            
+            is_illustration = bool(
+                re.search(ILLUSTRATION_PLACEHOLDER_PATTERN, stripped)
+                or re.search(MARKDOWN_IMAGE_PATTERN, stripped)
+            )
+
             if is_illustration and not content_started:
+                flush_block()
                 if include_header_illustrations:
-                    print(f"     [KEEP] Chapter-opening illustration: {line}")
+                    print(f"     [KEEP] Chapter-opening illustration: {stripped}")
                 else:
                     # Skip chapter-opening illustrations (stylized titles with Japanese text)
-                    print(f"     [SKIP] Chapter-opening illustration: {line}")
+                    print(f"     [SKIP] Chapter-opening illustration: {stripped}")
                     continue
-            
+
             # Mark that we've seen actual content (not just blanks)
-            if not content_started and line != "<blank>":
+            if not content_started:
                 content_started = True
 
-            paragraphs.append(line)
+            # Standalone single-line structural elements never merge into adjacent blocks
+            if (
+                is_illustration
+                or stripped == SCENE_BREAK_MARKER
+                or ATX_HEADING_RE.match(stripped)
+                or STANDALONE_BR_RE.match(stripped)
+                or HTML_COMMENT_ONLY_RE.match(stripped)
+            ):
+                flush_block()
+                paragraphs.append(stripped)
+                continue
+
+            # Contiguous blockquote runs (`>` excluding `>>` message-board anchors)
+            # stay grouped into one block so SNS/LINE threads, verse poems, and
+            # multi-paragraph blockquotes render as unified HTML5 containers.
+            is_bq = stripped.startswith(">") and not stripped.startswith(">>")
+            if is_bq:
+                if block_mode != "blockquote":
+                    flush_block()
+                    block_mode = "blockquote"
+                block_buf.append(stripped)
+                continue
+
+            # Non-blockquote line: consecutive non-blank lines belong to one
+            # deliberate multi-line block (lists with indented continuations,
+            # in-world messages/letters, address blocks, aligned grids); preserve
+            # leading indentation via rstripped.
+            if block_mode != "structured":
+                flush_block()
+                block_mode = "structured"
+            block_buf.append(rstripped)
+
+        flush_block()
 
         # Remove trailing blanks
         while paragraphs and paragraphs[-1] == "<blank>":
@@ -2793,7 +2943,7 @@ class BuilderAgent:
         first_chapter = first_chapter['xhtml_filename'] if first_chapter else "chapter001.xhtml"
         landmarks = [
             Landmark(epub_type="cover", href="cover.xhtml", title=cover_title),
-            Landmark(epub_type="toc", href="nav.xhtml", title=toc_title),
+            Landmark(epub_type="toc", href="toc.xhtml", title=toc_title),
             Landmark(epub_type="bodymatter", href=first_chapter, title=start_content),
         ]
 
@@ -2876,6 +3026,14 @@ class BuilderAgent:
         language_code: str,
     ) -> None:
         """Generate package.opf file."""
+        # EPUB 3 requires pages with inline SVG to declare it in the manifest.
+        for item in all_items:
+            if item.media_type != "application/xhtml+xml" or item.properties:
+                continue
+            page = paths.oebps / item.href
+            if page.is_file() and "<svg" in page.read_text(encoding="utf-8"):
+                item.properties = "svg"
+
         volume_identity = self._load_volume_identity(work_dir)
 
         book_metadata = BookMetadata(

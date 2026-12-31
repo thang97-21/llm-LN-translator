@@ -523,7 +523,10 @@ class DeepSeekConversationManager:
         CHAPTER_02's own translation). Each earlier turn is therefore
         collapsed to a compact stub that names the chapter and marks it
         already-translated, followed by the accepted EN output as the
-        assistant message. The full stored ``user_prompt`` remains on the
+        assistant message. A turn rebuilt from files (a refusal handoff or
+        retry) also carries its JP source ahead of the stub, in its own
+        reference tag, so DeepSeek sees the same JP/EN pairs the batch
+        routes send; it saw none of those chapters being translated. The full stored ``user_prompt`` remains on the
         turn record for checkpoint compression.
         """
         messages: List[Dict[str, Any]] = []
@@ -562,6 +565,13 @@ class DeepSeekConversationManager:
                     "assistant message below. Do NOT translate or re-translate "
                     "it. Translate only the source_text envelope in the final "
                     "message.</DEEPSEEK_PRIOR_CHAPTER_TRANSLATED>"
+                )
+            reference_source = str(turn.get("reference_source") or "").strip()
+            if reference_source:
+                stub = (
+                    f'<DEEPSEEK_PRIOR_CHAPTER_SOURCE chapter_id="{chapter_id}">\n'
+                    f"{reference_source}\n"
+                    "</DEEPSEEK_PRIOR_CHAPTER_SOURCE>\n" + stub
                 )
             messages.append({"role": "user", "content": stub})
             tool_history = turn.get("tool_history")
@@ -1066,6 +1076,7 @@ class DeepSeekConversationManager:
         cache_telemetry: Optional[Dict[str, Any]] = None,
         tool_history: Optional[List[Dict[str, Any]]] = None,
         subturns: Optional[List[Dict[str, Any]]] = None,
+        reference_source: str = "",
     ) -> Dict[str, Any]:
         if not self.enabled:
             return {"enabled": False}
@@ -1087,6 +1098,8 @@ class DeepSeekConversationManager:
                 self._token_counter(f"{user_prompt}\n{assistant_response}")
             ),
         }
+        if reference_source:
+            turn["reference_source"] = reference_source
         if tool_history:
             turn["tool_history"] = tool_history
         if subturns:
@@ -1139,6 +1152,7 @@ class DeepSeekConversationManager:
             canonical_output=en_text,
             output_path=output_path,
             cache_telemetry={"seeded_from_files": True},
+            reference_source=jp_text.strip() if self.include_exact_jp_task else "",
         )
         self._record_cache_reset("seeded_from_canonical_files")
         self.persist()

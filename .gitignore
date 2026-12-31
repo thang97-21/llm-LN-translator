@@ -42,6 +42,7 @@ build/
 .eggs/
 venv/
 .venv/
+.venv-runtime/
 env/
 .python-version
 *.log

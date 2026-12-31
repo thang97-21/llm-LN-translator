@@ -4,6 +4,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { manifestSchema, parseBoundary, translationLogSchema } from './boundary.js';
+import { resolveVolumeBibleStatus } from './bibles.js';
 import { asChapterRef, asVolumeId } from './types.js';
 import { resolveVolumeIdentity } from './volumeIdentity.js';
 import type { CapabilitySpec, ChapterLog, ChapterRef, ConfigLine, PhaseStatus, PhaseStatusValue, RunHandle, SortMode, VolumeDetail, VolumeId, VolumeSummary } from './types.js';
@@ -14,6 +15,7 @@ export const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.u
 export const pipelineRoot = path.resolve(packageRoot, '..');
 export const workRoot = path.join(pipelineRoot, 'work');
 export const inputRoot = path.join(pipelineRoot, 'raw');
+export const biblesRoot = path.join(pipelineRoot, 'bibles');
 export const mtlScript = path.join(pipelineRoot, 'scripts', 'mtl.py');
 
 const phaseMap: ReadonlyArray<readonly [string, string]> = [['librarian', 'P1'], ['prep', 'P1.P'], ['translator', 'P2'], ['builder', 'P4']];
@@ -31,12 +33,13 @@ export function normalizePhaseStatus(raw: string): PhaseStatusValue {
   }
 }
 
-export function loadVolumes(): VolumeSummary[] { return loadVolumesFrom(workRoot); }
+export function loadVolumes(): VolumeSummary[] { return loadVolumesFrom(workRoot, biblesRoot); }
 
-export function loadVolumesFrom(root: string): VolumeSummary[] {
+export function loadVolumesFrom(root: string, biblesDir = biblesRoot): VolumeSummary[] {
   if (!existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).flatMap((entry) => {
-    const manifestPath = path.join(root, entry.name, 'manifest.json');
+    const volumeDir = path.join(root, entry.name);
+    const manifestPath = path.join(volumeDir, 'manifest.json');
     if (!existsSync(manifestPath)) {
       // A project folder can exist before Phase 1 (librarian) ever writes its
       // manifest.json, or after that file is lost/renamed — same "surface it,
@@ -46,10 +49,11 @@ export function loadVolumesFrom(root: string): VolumeSummary[] {
       // and every phase reads as 'pending' (accurate: no manifest means no
       // phase has recorded state yet, unlike a corrupt manifest where we
       // genuinely cannot tell).
-      let mtime = 0; try { mtime = statSync(path.join(root, entry.name)).mtimeMs; } catch { /* unreadable */ }
-      const degraded = resolveVolumeIdentity(path.join(root, entry.name), undefined, undefined);
+      let mtime = 0; try { mtime = statSync(volumeDir).mtimeMs; } catch { /* unreadable */ }
+      const degraded = resolveVolumeIdentity(volumeDir, undefined, undefined);
       const degradedTitle = degraded.title || entry.name;
-      return [{ id: asVolumeId(entry.name), title: degradedTitle, author: degraded.author || 'unknown', publisher: degraded.publisher || 'unknown', series: degraded.series || deriveSeries(degradedTitle), hasEnTitle: degraded.hasEnglishTitle, updatedAt: mtime, chapterCount: 0, translatedCount: 0, phases: phaseMap.map(([key, label]) => ({ key, label, status: 'pending' as const })), manifestError: `${manifestPath}: no manifest.json found` }];
+      const bible = resolveVolumeBibleStatus(volumeDir, undefined, biblesDir);
+      return [{ id: asVolumeId(entry.name), title: degradedTitle, author: degraded.author || 'unknown', publisher: degraded.publisher || 'unknown', series: degraded.series || deriveSeries(degradedTitle), hasEnTitle: degraded.hasEnglishTitle, updatedAt: mtime, chapterCount: 0, translatedCount: 0, phases: phaseMap.map(([key, label]) => ({ key, label, status: 'pending' as const })), bible, manifestError: `${manifestPath}: no manifest.json found` }];
     }
     const parsed = parseBoundary(manifestSchema, readFileSync(manifestPath, 'utf8'), manifestPath);
     if (!parsed.ok) {
@@ -61,9 +65,10 @@ export function loadVolumesFrom(root: string): VolumeSummary[] {
       // A corrupt manifest costs us its counts, not the volume's identity:
       // context.xml and the extracted OPF are written independently of it, so
       // a degraded entry still names the book instead of its directory.
-      const degraded = resolveVolumeIdentity(path.join(root, entry.name), undefined, undefined);
+      const degraded = resolveVolumeIdentity(volumeDir, undefined, undefined);
       const degradedTitle = degraded.title || entry.name;
-      return [{ id: asVolumeId(entry.name), title: degradedTitle, author: degraded.author || 'unknown', publisher: degraded.publisher || 'unknown', series: degraded.series || deriveSeries(degradedTitle), hasEnTitle: degraded.hasEnglishTitle, updatedAt: mtime, chapterCount: 0, translatedCount: 0, phases: phaseMap.map(([key, label]) => ({ key, label, status: 'unknown' as const })), manifestError: parsed.error }];
+      const bible = resolveVolumeBibleStatus(volumeDir, undefined, biblesDir);
+      return [{ id: asVolumeId(entry.name), title: degradedTitle, author: degraded.author || 'unknown', publisher: degraded.publisher || 'unknown', series: degraded.series || deriveSeries(degradedTitle), hasEnTitle: degraded.hasEnglishTitle, updatedAt: mtime, chapterCount: 0, translatedCount: 0, phases: phaseMap.map(([key, label]) => ({ key, label, status: 'unknown' as const })), bible, manifestError: parsed.error }];
     }
     const manifest = parsed.data;
     const metadata = manifest.metadata ?? {}; const metadataEn = manifest.metadata_en ?? {}; const pipeline = manifest.pipeline_state ?? {};
@@ -73,13 +78,14 @@ export function loadVolumesFrom(root: string): VolumeSummary[] {
     // extracted OPF rather than read out of the manifest alone; see
     // volumeIdentity.ts for why no single artifact can answer for a volume in
     // every pipeline state. Everything else on this record stays manifest-only.
-    const identity = resolveVolumeIdentity(path.join(root, entry.name), metadata, metadataEn);
+    const identity = resolveVolumeIdentity(volumeDir, metadata, metadataEn);
     const title = identity.title || entry.name;
     const phases: PhaseStatus[] = phaseMap.map(([key, label]) => {
       const phase = (pipeline as Record<string, { status?: string } | undefined>)[key];
       return { key, label, status: normalizePhaseStatus(asString(phase?.status, 'pending')) };
     });
-    return [{ id: asVolumeId(entry.name), title, author: identity.author || 'unknown', publisher: identity.publisher || 'unknown', series: identity.series || deriveSeries(title), hasEnTitle: identity.hasEnglishTitle, updatedAt: statSync(manifestPath).mtimeMs, chapterCount: chapters.length, translatedCount, phases }];
+    const bible = resolveVolumeBibleStatus(volumeDir, pipeline.prep, biblesDir);
+    return [{ id: asVolumeId(entry.name), title, author: identity.author || 'unknown', publisher: identity.publisher || 'unknown', series: identity.series || deriveSeries(title), hasEnTitle: identity.hasEnglishTitle, updatedAt: statSync(manifestPath).mtimeMs, chapterCount: chapters.length, translatedCount, phases, bible }];
   }).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -209,6 +215,8 @@ export function humanizeConfigValue(key: string, value: string): { text: string;
   if (value === 'gpt-5.6-sol') return { text: 'GPT-5.6 Sol', boolState: null };
   if (value === 'gpt-5.6-terra') return { text: 'GPT-5.6 Terra', boolState: null };
   if (value === 'gpt-5.6-luna') return { text: 'GPT-5.6 Luna', boolState: null };
+  if (value === 'claude-opus-5-6' || value === 'claude-opus-5.6') return { text: 'Claude Opus 5.6', boolState: null };
+  if (value === 'claude-sonnet-5-6' || value === 'claude-sonnet-5.6') return { text: 'Claude Sonnet 5.6', boolState: null };
   if (value === 'claude-opus-5-5' || value === 'claude-opus-5.5') return { text: 'Claude Opus 5.5', boolState: null };
   if (value === 'claude-sonnet-5-5' || value === 'claude-sonnet-5.5') return { text: 'Claude Sonnet 5.5', boolState: null };
   if (value === 'claude-sonnet-5') return { text: 'Claude Sonnet 5', boolState: null };
@@ -217,6 +225,7 @@ export function humanizeConfigValue(key: string, value: string): { text: string;
   if (value === 'claude-fable-5-2' || value === 'claude-fable-5.2') return { text: 'Claude Fable 5.2', boolState: null };
   if (value === 'claude-haiku-5-5' || value === 'claude-haiku-5.5') return { text: 'Claude Haiku 5.5', boolState: null };
   // Mirrors SUPPORTED_MODELS / MODEL_ID_ALIASES in src/Gemini/client.py.
+  if (value === 'gemini-4-neon') return { text: 'Gemini 4 Neon', boolState: null };
   if (value === 'gemini-4-argon') return { text: 'Gemini 4 Argon', boolState: null };
   if (value === 'gemini-4-carbon') return { text: 'Gemini 4 Carbon', boolState: null };
   if (value === 'gemini-3.8-flash' || value === 'gemini-3.8') return { text: 'Gemini 3.8 Flash', boolState: null };
@@ -268,7 +277,15 @@ export function sortVolumes(volumes: readonly VolumeSummary[], mode: SortMode): 
 // macOS/Linux — plenty of current distros ship no `python` symlink at all —
 // while the python.org Windows installer only ever produces `python.exe`,
 // never `python3.exe`.
-export function pythonCommand(): string { const override = process.env.LLM_TRANSLATOR_PYTHON; if (override && existsSync(override)) return override; return process.platform === 'win32' ? 'python' : 'python3'; }
+export function pythonCommand(): string {
+  const override = process.env.LLM_TRANSLATOR_PYTHON;
+  if (override && existsSync(override)) return override;
+  if (process.platform !== 'win32') {
+    const runtimeVenvPython = path.join(pipelineRoot, '.venv-runtime', 'bin', 'python');
+    if (existsSync(runtimeVenvPython)) return runtimeVenvPython;
+  }
+  return process.platform === 'win32' ? 'python' : 'python3';
+}
 
 export function runCliCapability(spec: CapabilitySpec, argv: readonly string[], onText: (text: string, source: 'cli', severity?: 'info' | 'warning' | 'error' | 'success') => void, onDone: (code: number | null, cancelled: boolean) => void): RunHandle {
   if (spec.route.transport !== 'cli') throw new Error(`${spec.id} is not a CLI capability.`);

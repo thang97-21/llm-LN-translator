@@ -2,12 +2,13 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import type { Key } from 'ink';
 import { CLI_CAPABILITIES, effectiveRisk, hydrateMcpCapabilities, initialValues, previewCapability, serializeCli, serializeMcp, validateCapability } from '../core/capabilities.js';
+import { inspectEpubPrepBible, inspectPrepBible } from '../core/bibles.js';
 import { appendConsole, createConsole } from '../core/console.js';
 import { CONFIG_PATH, loadConfigFields, saveConfigField, type ConfigFieldState } from '../core/configFile.js';
-import { activeProvider, filterFieldsForProvider, unquoteYamlScalar, validateConfigInput } from '../core/configSchema.js';
+import { activePrepProvider, activeProvider, filterFieldsForProvider, unquoteYamlScalar, validateConfigInput } from '../core/configSchema.js';
 import { callMcpTool, closeMcpClient, listMcpTools } from '../core/mcpClient.js';
 import { PROOFREADING_PATHS, advisorCycleChoices, planConfigWrite, planProofreadingToggle, type ConfigWritePlan } from '../core/proofreading.js';
-import { filterVolumes, fuzzyMatch, listChapters, loadEpubs, loadRuntimeConfigLines, loadVolumes, pipelineRoot, runCliCapability, sortVolumes, workRoot } from '../core/mtls.js';
+import { biblesRoot, filterVolumes, fuzzyMatch, listChapters, loadEpubs, loadRuntimeConfigLines, loadVolumes, pipelineRoot, runCliCapability, sortVolumes, workRoot } from '../core/mtls.js';
 import { runPreflight } from '../core/preflight.js';
 import { asVolumeId } from '../core/types.js';
 import type { CapabilitySpec, ConfigLine, FormValues, Preflight, RunHandle, RunState, VolumeSummary } from '../core/types.js';
@@ -16,7 +17,7 @@ import { useDirectoryWatcher, useFileWatcher } from './useFileWatcher.js';
 import { useMouseScroll } from './useMouseScroll.js';
 import { useTerminalSize } from './useTerminalSize.js';
 import { ConsolePanel } from './ConsolePanel.js';
-import { ConfigurationPanel, TranslationPricingPanel, DeveloperPanel, ProofreadingPanel, RuntimeConfigPanel } from './ConfigPanels.js';
+import { ConfigurationPanel, TranslationPricingPanel, DeveloperPanel, ProofreadingPanel, RuntimeConfigPanel, SeriesBiblePanel } from './ConfigPanels.js';
 import { FormPanel } from './FormPanel.js';
 import { CapabilityList, Header, Inspector, Navigation } from './panels.js';
 import { ProgressBar, toneColor } from './components.js';
@@ -36,10 +37,11 @@ function printable(input: string, key: Key): boolean { return input.length === 1
 // the footer here only needs to add what that line doesn't cover.
 function footerText(workspace: Workspace): string {
   const runHint = workspace.run?.status === 'running' ? ' · Ctrl+C abort background run' : '';
-  if (workspace.form) return `Esc closes${runHint} · Ctrl+Shift+Esc exit`;
-  if (workspace.nav === 'dashboard') return `↑↓ workspaces · Enter open · PgUp/PgDn config · d dev dry-run default · p proofreading · Esc back${runHint} · Ctrl+Shift+Esc exit`;
+  if (workspace.form) return `${workspace.form.biblePrompt ? 'Esc back to form' : 'Esc closes'}${runHint} · Ctrl+Shift+Esc exit`;
+  if (workspace.nav === 'dashboard') return `↑↓ workspaces · Enter open · PgUp/PgDn config · b prep/bible · d dev dry-run · p proofreading · Esc back${runHint} · Ctrl+Shift+Esc exit`;
   if (workspace.nav === 'configuration') return workspace.configEdit ? 'Enter commit · Esc cancel edit · Ctrl+Shift+Esc exit' : `↑↓ move · Enter edit/toggle · Space toggle · PgUp/PgDn/Home/End jump · / search · r reload · Esc back${runHint} · Ctrl+Shift+Esc exit`;
   if (workspace.nav === 'console') return workspace.run?.status === 'running' ? 'Esc back · Ctrl+C cancel run · Ctrl+Shift+Esc exit' : 'Esc back · Ctrl+Shift+Esc exit';
+  if (workspace.nav === 'volumes') return `↑↓ move · Enter set active · b prep/bible · s sort · / search · r refresh · Esc back${runHint} · Ctrl+Shift+Esc exit`;
   return `↑↓ move · Enter select · / search · r refresh · Esc back${runHint} · Ctrl+Shift+Esc exit`;
 }
 
@@ -93,13 +95,10 @@ export function App() {
   const recentVolumes = useMemo(() => volumes.slice(0, 10), [volumes]);
   const recentVolumeIds = useMemo(() => recentVolumes.map((volume) => volume.id), [recentVolumes]);
   const refresh = (): void => { const nextVolumes = loadVolumes(); setVolumes(nextVolumes); setEpubs(loadEpubs()); setConfigFields(loadConfigFields()); setRuntimeConfig(loadRuntimeConfigLines()); dispatch({ type: 'activeVolume', id: nextVolumes.some((item) => item.id === workspace.activeVolume) ? workspace.activeVolume : nextVolumes[0]?.id ?? null }); };
-  // Volume detection resilience (see useFileWatcher.ts's useDirectoryWatcher
-  // docstring for the full three-layer rationale): a directory watcher +
-  // poll on work/ catches a volume created by a process outside this app
-  // entirely, and the run-completion effect below catches this app's own
-  // "Extract EPUB" the instant it finishes — neither depended on the other
-  // before, which is how "cannot detect a just-created volume" happened.
+  // Watch both work/ and bibles/ so newly created or updated series bibles
+  // refresh the confirmed-bible indicator and Prep preflight immediately.
   useDirectoryWatcher(workRoot, refresh);
+  useDirectoryWatcher(biblesRoot, refresh);
   useEffect(() => {
     if (workspace.run && workspace.run.status !== 'running') refresh();
   }, [workspace.run?.status]);
@@ -132,10 +131,54 @@ export function App() {
   // such that the array reference doesn't change between renders. The provider
   // value is the actual signal; the array reference is merely the container.
   const activeProviderValue = useMemo(() => activeProvider(configFields), [configFields]);
+  const activePrepProviderValue = useMemo(() => activePrepProvider(configFields), [configFields]);
   const filteredConfigFields = useMemo(() => {
     const searched = configFields.filter((field) => fuzzyMatch(workspace.search, `${field.label} ${field.section} ${field.description}`));
-    return filterFieldsForProvider(searched, activeProviderValue);
-  }, [configFields, workspace.search, activeProviderValue]);
+    return filterFieldsForProvider(searched, activeProviderValue, activePrepProviderValue);
+  }, [configFields, workspace.search, activeProviderValue, activePrepProviderValue]);
+
+  const activeVolumePreflight = useMemo(
+    () => (activeVolume ? inspectPrepBible(activeVolume.id, '', workRoot, biblesRoot) : null),
+    [activeVolume?.id, activeVolume?.updatedAt, volumes],
+  );
+  const prepBiblePreflight = useMemo(() => {
+    const form = workspace.form;
+    if (!form) return null;
+    if (form.spec.id === 'run') {
+      return inspectEpubPrepBible(String(form.values.epub_path ?? ''), String(form.values.series_id ?? ''), workRoot, biblesRoot);
+    }
+    if (form.spec.id !== 'prep' && form.spec.id !== 'prep_volume') return null;
+    return inspectPrepBible(
+      String(form.values.volume_id ?? ''),
+      String(form.values.series_id ?? ''),
+      workRoot,
+      biblesRoot,
+      String(form.values.prequel_volumes ?? ''),
+    );
+  }, [workspace.form?.spec.id, workspace.form?.values.volume_id, workspace.form?.values.epub_path, workspace.form?.values.series_id, workspace.form?.values.prequel_volumes, volumes]);
+  const formSelectedVolume = useMemo(() => {
+    const volId = String(workspace.form?.values.volume_id ?? '').trim();
+    return volId ? volumes.find((item) => item.id === volId) ?? null : null;
+  }, [workspace.form?.values.volume_id, volumes]);
+
+  const openPrepForVolume = (targetVolId: string | null): void => {
+    const prepSpec = CLI_CAPABILITIES.find((item) => item.id === 'prep');
+    if (!prepSpec) return;
+    const defaults = initialValues(prepSpec, targetVolId);
+    const pf = targetVolId ? inspectPrepBible(targetVolId, '', workRoot, biblesRoot) : null;
+    const shouldPrecheckCreate = Boolean(pf && !pf.matchedBible && pf.prequels.length > 0);
+    dispatch({
+      type: 'form',
+      form: {
+        spec: prepSpec,
+        values: shouldPrecheckCreate ? { ...defaults, create_bible: true } : defaults,
+        cursor: 0,
+        confirmation: 0,
+        issues: [],
+        biblePrompt: null,
+      },
+    });
+  };
 
   const openForm = (spec: CapabilitySpec, values?: FormValues): void => {
     if (spec.available === false) return;
@@ -146,7 +189,7 @@ export function App() {
     const withDevDefaults = devDryRunDefault && spec.fields.some((field) => field.key === 'dry_run')
       ? { ...defaults, dry_run: true }
       : defaults;
-    dispatch({ type: 'form', form: { spec, values: withDevDefaults, cursor: 0, confirmation: 0, issues: [] } });
+    dispatch({ type: 'form', form: { spec, values: withDevDefaults, cursor: 0, confirmation: 0, issues: [], biblePrompt: null } });
   };
   const stopRun = (): void => { runHandle.current?.cancel(); abortController.current?.abort(); runHandle.current = null; abortController.current = null; dispatch({ type: 'runDone', code: null, cancelled: true }); dispatch({ type: 'cancelConfirm', value: false }); };
   const launch = (form: FormState): void => {
@@ -168,30 +211,68 @@ export function App() {
     if (workspace.cancelConfirm) { if (key.return) stopRun(); else if (key.escape) dispatch({ type: 'cancelConfirm', value: false }); return; }
     if (workspace.form) {
       const form = workspace.form; const field = form.spec.fields[form.cursor]; const setForm = (next: FormState): void => dispatch({ type: 'form', form: next });
+      if (form.biblePrompt) {
+        const createKey = form.spec.id === 'prep_volume' ? 'create_bible_if_missing' : 'create_bible';
+        if (key.escape) { setForm({ ...form, biblePrompt: null }); return; }
+        if (key.upArrow || key.downArrow || key.leftArrow || key.rightArrow || input === ' ') {
+          setForm({ ...form, biblePrompt: form.biblePrompt === 'create' ? 'skip' : 'create' });
+          return;
+        }
+        if (input === 'y' || input === 'Y') {
+          launch({ ...form, biblePrompt: null, values: { ...form.values, [createKey]: true } });
+          return;
+        }
+        if (input === 'n' || input === 'N') {
+          launch({ ...form, biblePrompt: null, values: { ...form.values, [createKey]: false } });
+          return;
+        }
+        if (key.return) {
+          const shouldCreate = form.biblePrompt === 'create';
+          launch({ ...form, biblePrompt: null, values: { ...form.values, [createKey]: shouldCreate } });
+          return;
+        }
+        return;
+      }
       if (key.escape) { dispatch({ type: 'form', form: null }); return; }
-      if (key.upArrow) { setForm({ ...form, cursor: clamp(form.cursor - 1, form.spec.fields.length + 1), confirmation: 0, issues: [] }); return; }
-      if (key.downArrow) { setForm({ ...form, cursor: clamp(form.cursor + 1, form.spec.fields.length + 1), confirmation: 0, issues: [] }); return; }
+      if (key.upArrow) { setForm({ ...form, cursor: clamp(form.cursor - 1, form.spec.fields.length + 1), confirmation: 0, issues: [], biblePrompt: null }); return; }
+      if (key.downArrow) { setForm({ ...form, cursor: clamp(form.cursor + 1, form.spec.fields.length + 1), confirmation: 0, issues: [], biblePrompt: null }); return; }
       if (form.cursor === form.spec.fields.length) {
-        if (key.return) { const risk = effectiveRisk(form.spec, form.values); if (form.confirmation === 0) setForm({ ...form, confirmation: 1, issues: [] }); else if (risk === 'overwrite' && form.confirmation === 1) setForm({ ...form, confirmation: 2 }); else launch(form); } return;
+        if (key.return) {
+          const risk = effectiveRisk(form.spec, form.values);
+          if (form.confirmation === 0) setForm({ ...form, confirmation: 1, issues: [] });
+          else if (risk === 'overwrite' && form.confirmation === 1) setForm({ ...form, confirmation: 2 });
+          else {
+            const isPrep = form.spec.id === 'prep' || form.spec.id === 'prep_volume' || form.spec.id === 'run';
+            const createKey = form.spec.id === 'prep_volume' ? 'create_bible_if_missing' : 'create_bible';
+            if (isPrep && form.values[createKey] !== true && prepBiblePreflight && !prepBiblePreflight.matchedBible && prepBiblePreflight.prequels.length > 0) {
+              const issues = validateCapability(form.spec, form.values, pipelineRoot);
+              if (issues.length) { setForm({ ...form, issues: issues.map((issue) => issue.message) }); return; }
+              setForm({ ...form, biblePrompt: 'create', issues: [] });
+            } else {
+              launch(form);
+            }
+          }
+        }
+        return;
       }
       if (!field) return;
       const value = form.values[field.key];
-      if ((field.kind === 'boolean' && (input === ' ' || key.return))) { setForm({ ...form, values: { ...form.values, [field.key]: value !== true }, confirmation: 0, issues: [] }); return; }
-      if (field.kind === 'enum' && (input === ' ' || key.return)) { const choices = field.choices ?? []; const current = choices.indexOf(String(value ?? '')); setForm({ ...form, values: { ...form.values, [field.key]: choices[(current + 1) % Math.max(1, choices.length)] ?? '' }, confirmation: 0, issues: [] }); return; }
+      if ((field.kind === 'boolean' && (input === ' ' || key.return))) { setForm({ ...form, values: { ...form.values, [field.key]: value !== true }, confirmation: 0, issues: [], biblePrompt: null }); return; }
+      if (field.kind === 'enum' && (input === ' ' || key.return)) { const choices = field.choices ?? []; const current = choices.indexOf(String(value ?? '')); setForm({ ...form, values: { ...form.values, [field.key]: choices[(current + 1) % Math.max(1, choices.length)] ?? '' }, confirmation: 0, issues: [], biblePrompt: null }); return; }
       // Extract EPUB / Full Pipeline's epub_path field cycles through raw/'s
       // actual contents instead of needing a separate Inputs menu to browse
       // it — this IS "the proper raw location," just surfaced where the
       // path is actually used instead of as a redundant picker screen.
-      if (field.kind === 'epub' && (input === ' ' || key.return) && epubs.length > 0) { const current = epubs.indexOf(String(value ?? '')); const next = epubs[(current + 1) % epubs.length] ?? epubs[0]!; setForm({ ...form, values: { ...form.values, [field.key]: next }, confirmation: 0, issues: [] }); return; }
+      if (field.kind === 'epub' && (input === ' ' || key.return) && epubs.length > 0) { const current = epubs.indexOf(String(value ?? '')); const next = epubs[(current + 1) % epubs.length] ?? epubs[0]!; setForm({ ...form, values: { ...form.values, [field.key]: next }, confirmation: 0, issues: [], biblePrompt: null }); return; }
       // prep/translate/qc/build's required `volume` field cycles through the
       // 10 most-recently-touched volumes — the common case (working the
       // volume you just extracted or translated) needs zero typing. Typing
       // still reaches any volume outside that top 10, or one just created
       // by a run this session that hasn't been picked up by `r` refresh yet.
-      if (field.kind === 'volume' && (input === ' ' || key.return) && recentVolumeIds.length > 0) { const current = recentVolumeIds.map(String).indexOf(String(value ?? '')); const next = recentVolumeIds[(current + 1) % recentVolumeIds.length] ?? recentVolumeIds[0]!; setForm({ ...form, values: { ...form.values, [field.key]: String(next) }, confirmation: 0, issues: [] }); return; }
-      if (field.kind === 'chapter-list' && input === 'a' && workspace.activeVolume) { setForm({ ...form, values: { ...form.values, [field.key]: listChapters(asVolumeId(workspace.activeVolume)).join(',') }, confirmation: 0, issues: [] }); return; }
-      if (key.backspace || key.delete) { setForm({ ...form, values: { ...form.values, [field.key]: String(value ?? '').slice(0, -1) }, confirmation: 0, issues: [] }); return; }
-      if (printable(input, key)) setForm({ ...form, values: { ...form.values, [field.key]: String(value ?? '') + input }, confirmation: 0, issues: [] });
+      if (field.kind === 'volume' && (input === ' ' || key.return) && recentVolumeIds.length > 0) { const current = recentVolumeIds.map(String).indexOf(String(value ?? '')); const next = recentVolumeIds[(current + 1) % recentVolumeIds.length] ?? recentVolumeIds[0]!; setForm({ ...form, values: { ...form.values, [field.key]: String(next) }, confirmation: 0, issues: [], biblePrompt: null }); return; }
+      if (field.kind === 'chapter-list' && input === 'a' && workspace.activeVolume) { setForm({ ...form, values: { ...form.values, [field.key]: listChapters(asVolumeId(workspace.activeVolume)).join(',') }, confirmation: 0, issues: [], biblePrompt: null }); return; }
+      if (key.backspace || key.delete) { setForm({ ...form, values: { ...form.values, [field.key]: String(value ?? '').slice(0, -1) }, confirmation: 0, issues: [], biblePrompt: null }); return; }
+      if (printable(input, key)) setForm({ ...form, values: { ...form.values, [field.key]: String(value ?? '') + input }, confirmation: 0, issues: [], biblePrompt: null });
       return;
     }
     if (workspace.nav === 'configuration' && workspace.configEdit) {
@@ -234,6 +315,7 @@ export function App() {
       else if (special.home) dispatch({ type: 'configScroll', delta: 0, viewport: rows - 8, destination: 'home' });
       else if (special.end) dispatch({ type: 'configScroll', delta: 0, viewport: rows - 8, destination: 'end' });
       else if (key.return) { const item = NAV[workspace.navIndex] ?? NAV[0]!; dispatch({ type: 'nav', nav: item.id, navIndex: workspace.navIndex }); }
+      else if (input === 'b') openPrepForVolume(workspace.activeVolume);
       else if (input === 'd') setDevDryRunDefault((prev) => !prev);
       else if (input === 'p') { const result = applyConfigWrite(planProofreadingToggle(configFields)); setProofreadingNotice({ message: result.message ?? 'Saved.', ok: result.ok }); }
       return;
@@ -259,6 +341,7 @@ export function App() {
     if (key.downArrow) { const length = workspace.nav === 'volumes' ? volumeItems.length : workspace.nav === 'workflows' || workspace.nav === 'advanced' ? filteredItems.length : NAV.length; dispatch({ type: 'item', index: clamp(workspace.itemIndex + 1, length) }); return; }
     if (input === 'r') { refresh(); return; }
     if (input === 's' && workspace.nav === 'volumes') { dispatch({ type: 'sort', value: workspace.sort === 'recent' ? 'series' : workspace.sort === 'series' ? 'progress' : 'recent' }); return; }
+    if (input === 'b' && workspace.nav === 'volumes') { const picked = volumeItems[workspace.itemIndex] ?? activeVolume; if (picked) { dispatch({ type: 'activeVolume', id: picked.id }); openPrepForVolume(picked.id); } return; }
     if (key.return) {
       if (workspace.nav === 'workflows' || workspace.nav === 'advanced') { const item = filteredItems[workspace.itemIndex]; if (item) openForm(item); }
       else if (workspace.nav === 'volumes') { const item = volumeItems[workspace.itemIndex]; if (item) dispatch({ type: 'activeVolume', id: item.id }); }
@@ -266,9 +349,12 @@ export function App() {
   });
 
   if (!splashDone) return <Splash columns={columns} rows={rows} onDone={() => setSplashDone(true)} />;
-  const dashboard = <Box flexDirection="column"><RuntimeConfigPanel lines={runtimeConfig} offset={workspace.configOffset} rows={rows} /><TranslationPricingPanel fields={configFields} /><ProofreadingPanel fields={configFields} notice={proofreadingNotice} /><DeveloperPanel dryRunDefault={devDryRunDefault} /></Box>;
-  const main = workspace.form ? <FormPanel form={workspace.form} activeVolume={workspace.activeVolume} preflight={preflight} epubs={epubs} recentVolumes={recentVolumes} /> : workspace.nav === 'dashboard' ? dashboard : workspace.nav === 'configuration' ? <ConfigurationPanel fields={filteredConfigFields} cursor={workspace.itemIndex} rows={rows} edit={workspace.configEdit} status={workspace.configStatus} query={workspace.search} /> : workspace.nav === 'workflows' || workspace.nav === 'advanced' ? <CapabilityList items={contentItems} index={workspace.itemIndex} query={workspace.search} /> : workspace.nav === 'volumes' ? <Box flexDirection="column"><Text bold>Volumes · sort {workspace.sort}</Text>{volumeItems.length ? volumeItems.map((volume, index) => <Text key={volume.id} inverse={workspace.itemIndex === index} color={workspace.activeVolume === volume.id ? 'green' : 'white'} wrap="truncate-end">{' '}{padCell(volume.title, volumeTitleWidth)}  <ProgressBar value={volume.translatedCount} total={volume.chapterCount} width={10} />{' '}</Text>) : <Text color={toneColor('warn')}>No manifests in work/ yet.</Text>}</Box> : workspace.nav === 'console' ? <ConsolePanel run={workspace.run} rows={rows} focused={workspace.terminalFocused} cancelConfirm={workspace.cancelConfirm} /> : <Box flexDirection="column"><Text bold>Diagnostics</Text><Text>Python: {preflight.python} ({preflight.pythonStatus})</Text><Text>Imports: {preflight.importsStatus} · MCP: {preflight.mcpStatus} · API key: {preflight.apiKeyPresent ? 'present' : 'missing'}</Text><Text color={toneColor(preflight.importsStatus === 'ready' ? 'good' : 'warn')}>{preflight.detail}</Text>{preflight.importsStatus !== 'ready' && <Text color="cyan">Repair: {preflight.repairCommand}</Text>}</Box>;
+  const dashboard = <Box flexDirection="column"><RuntimeConfigPanel lines={runtimeConfig} offset={workspace.configOffset} rows={rows} /><SeriesBiblePanel volume={activeVolume} preflight={activeVolumePreflight} /><TranslationPricingPanel fields={configFields} /><ProofreadingPanel fields={configFields} notice={proofreadingNotice} /><DeveloperPanel dryRunDefault={devDryRunDefault} /></Box>;
+  const main = workspace.form ? <FormPanel form={workspace.form} activeVolume={workspace.activeVolume} preflight={preflight} epubs={epubs} recentVolumes={recentVolumes} biblePreflight={prepBiblePreflight} selectedVolume={formSelectedVolume} /> : workspace.nav === 'dashboard' ? dashboard : workspace.nav === 'configuration' ? <ConfigurationPanel fields={filteredConfigFields} cursor={workspace.itemIndex} rows={rows} edit={workspace.configEdit} status={workspace.configStatus} query={workspace.search} /> : workspace.nav === 'workflows' || workspace.nav === 'advanced' ? <CapabilityList items={contentItems} index={workspace.itemIndex} query={workspace.search} /> : workspace.nav === 'volumes' ? <Box flexDirection="column"><Text bold>Volumes · sort {workspace.sort} <Text color="gray">(press b to Prep / create bible)</Text></Text>{volumeItems.length ? volumeItems.map((volume, index) => { const badge = volume.bible?.confirmedLoaded ? ` [✓ ${volume.bible.bibleHash}]` : ''; const width = Math.max(12, volumeTitleWidth - badge.length); return <Text key={volume.id} inverse={workspace.itemIndex === index} color={workspace.activeVolume === volume.id ? 'green' : 'white'} wrap="truncate-end">{' '}{padCell(volume.title, width)}{badge ? <Text color="cyan">{badge}</Text> : null}  <ProgressBar value={volume.translatedCount} total={volume.chapterCount} width={10} />{' '}</Text>; }) : <Text color={toneColor('warn')}>No manifests in work/ yet.</Text>}</Box> : workspace.nav === 'console' ? <ConsolePanel run={workspace.run} rows={rows} focused={workspace.terminalFocused} cancelConfirm={workspace.cancelConfirm} /> : <Box flexDirection="column"><Text bold>Diagnostics</Text><Text>Python: {preflight.python} ({preflight.pythonStatus})</Text><Text>Imports: {preflight.importsStatus} · MCP: {preflight.mcpStatus} · API key: {preflight.apiKeyPresent ? 'present' : 'missing'}</Text><Text color={toneColor(preflight.importsStatus === 'ready' ? 'good' : 'warn')}>{preflight.detail}</Text>{preflight.importsStatus !== 'ready' && <Text color="cyan">Repair: {preflight.repairCommand}</Text>}</Box>;
   const inspector = <Inspector volume={activeVolume} />;
   const footer = footerText(workspace);
-  return <Box flexDirection="column" height={rows} width={columns} paddingX={1} overflow="hidden"><Header activeVolume={workspace.activeVolume} preflight={preflight} columns={columns} compact={maximized} /><Box flexGrow={1} marginTop={1} flexDirection={layout === 'single-pane' ? 'column' : 'row'}>{layout !== 'single-pane' && !maximized && <Navigation navIndex={workspace.navIndex} />}<Box flexDirection="column" flexGrow={1} marginLeft={layout === 'single-pane' || maximized ? 0 : 1}>{layout === 'single-pane' && !maximized && <Text color="gray">{NAV[workspace.navIndex]?.label ?? workspace.nav} › {workspace.form?.spec.label ?? 'workspace'}</Text>}{main}</Box>{!maximized && layout === 'three-pane' && <Box width={35} marginLeft={1}>{inspector}</Box>}{!maximized && layout === 'two-pane' && workspace.nav === 'volumes' && <Box width={35} marginLeft={1}>{inspector}</Box>}</Box><Text color="gray">{footer}</Text></Box>;
+  const activeBibleConfirmed = Boolean(activeVolume?.bible?.confirmedLoaded);
+  const activeBibleLabel = activeVolume?.bible?.label ?? activeVolumePreflight?.matchedBible?.label ?? null;
+  const activePrequelEnChapters = activeVolumePreflight?.totalPrequelEnChapters ?? 0;
+  return <Box flexDirection="column" height={rows} width={columns} paddingX={1} overflow="hidden"><Header activeVolume={workspace.activeVolume} activeBibleLabel={activeBibleLabel} activeBibleConfirmed={activeBibleConfirmed} activePrequelEnChapters={activePrequelEnChapters} preflight={preflight} columns={columns} compact={maximized} /><Box flexGrow={1} marginTop={1} flexDirection={layout === 'single-pane' ? 'column' : 'row'}>{layout !== 'single-pane' && !maximized && <Navigation navIndex={workspace.navIndex} />}<Box flexDirection="column" flexGrow={1} marginLeft={layout === 'single-pane' || maximized ? 0 : 1}>{layout === 'single-pane' && !maximized && <Text color="gray">{NAV[workspace.navIndex]?.label ?? workspace.nav} › {workspace.form?.spec.label ?? 'workspace'}</Text>}{main}</Box>{!maximized && layout === 'three-pane' && <Box width={35} marginLeft={1}>{inspector}</Box>}{!maximized && layout === 'two-pane' && workspace.nav === 'volumes' && <Box width={35} marginLeft={1}>{inspector}</Box>}</Box><Text color="gray">{footer}</Text></Box>;
 }

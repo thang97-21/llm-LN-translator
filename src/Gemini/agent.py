@@ -22,6 +22,12 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from src.Deepseek.common.atomic_io import atomic_write_json, atomic_write_text
+from src.Deepseek.common.chapter_lint import (
+    format_lint_warnings_markdown,
+    lint_chapter,
+    parse_forbidden_vocabulary,
+    sanitize_leading_whitespace,
+)
 from src.Deepseek.common.chapter_signals import build_chapter_signal_guidance, parse_chapter_signals
 from src.Deepseek.common.config import PIPELINE_ROOT, WORK_DIR, get_safety_fallback_config
 from src.Deepseek.common.illustration_reinjection import reinject
@@ -121,6 +127,7 @@ class GeminiTranslator:
         self._volume_type = parse_volume_type(context_xml)
         self._anchors = merge_bible_anchors(parse_anchors(context_xml), self._series_bible_anchors_path())
         self._chapter_titles = parse_chapter_titles(context_xml)
+        self._forbidden_vocab = parse_forbidden_vocabulary(context_xml)
         if self._anchors:
             logger.info("[GEMINI-ANCHORS] %d verbatim anchor(s) loaded for %s", len(self._anchors), self.volume_id)
         self.system_segments = build_system_segments(prompt_path=get_gemini_prompt_path(), context_xml=context_xml)
@@ -585,6 +592,13 @@ class GeminiTranslator:
             jp_source, en_text, self._peer_length_ratios(chapter_id), tolerance=tolerance,
             title_en=self._chapter_titles.get(chapter_id),
         )
+        active_chars = [s.get("name", "") for s in self._eps_signals.get(chapter_id, []) if s.get("name")]
+        lint_result = lint_chapter(
+            en_text,
+            forbidden_specs=self._forbidden_vocab,
+            chapter_id=chapter_id,
+            active_characters=active_chars or None,
+        )
 
         path = self.work_dir / ".context" / "anchor_reconciliation.json"
         try:
@@ -595,7 +609,11 @@ class GeminiTranslator:
             existing = {}
         existing.setdefault("volume_id", self.volume_id)
         existing.setdefault("chapters", {})
-        existing["chapters"][chapter_id] = {"anchors": anchor_rows, "structural": structural_rows}
+        existing["chapters"][chapter_id] = {
+            "anchors": anchor_rows,
+            "structural": structural_rows,
+            "lint": lint_result,
+        }
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(path, existing)
 
@@ -611,6 +629,14 @@ class GeminiTranslator:
             for row in anchor_flagged if str(row.get("status")) in block_on
         )
         self._write_anchor_warnings(existing.get("chapters") or {})
+        self._write_lint_warnings(existing.get("chapters") or {})
+        if lint_result.get("findings"):
+            logger.warning(
+                "[GEMINI-LINT] %s: %d deterministic lint finding(s) (%s) — advisory, written to QC/lint_warnings.md",
+                chapter_id,
+                len(lint_result["findings"]),
+                ", ".join(f"{k}={v}" for k, v in sorted((lint_result.get("counts") or {}).items())),
+            )
         for detail in structural_blocking_reasons(structural_rows):
             logger.error("[GEMINI-FIDELITY] %s: %s", chapter_id, detail)
             if "structural" in block_on:
@@ -662,12 +688,30 @@ class GeminiTranslator:
         )
         path.write_text(header + "\n" + "\n\n".join(sections) + "\n", encoding="utf-8")
 
+    def _write_lint_warnings(self, chapters: Dict[str, Any]) -> None:
+        chapters_lint = {
+            cid: (entry.get("lint") or {})
+            for cid, entry in chapters.items()
+            if isinstance(entry, dict) and isinstance(entry.get("lint"), dict)
+        }
+        path = self.work_dir / "QC" / "lint_warnings.md"
+        body = format_lint_warnings_markdown(self.volume_id, chapters_lint)
+        if not body:
+            if path.exists():
+                path.unlink()
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+
     def _write_chapter(self, chapter_id: str, text: str) -> Tuple[Path, List[str]]:
         """Persist one chapter and verify it. The text is always written; the
         blocking reasons decide whether the caller may record it as done."""
         output_path = self.work_dir / "EN" / f"{chapter_id}_EN.md"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         text = self._reinject_illustrations(chapter_id, text)
+        text, fixed_ws = sanitize_leading_whitespace(text)
+        if fixed_ws:
+            logger.info("[GEMINI-LINT] %s: stripped stray leading whitespace on line(s) %s", chapter_id, fixed_ws)
         output_path.write_text(text, encoding="utf-8")
         return output_path, self._check_chapter_fidelity(chapter_id, text)
 
@@ -781,7 +825,8 @@ class GeminiTranslator:
             if prefix_tokens and cache.should_cache(prefix_tokens, len(wave)):
                 try:
                     cache_name = cache.create(self.system_instruction, history, wave=wave_number,
-                                              prefix_tokens=prefix_tokens)
+                                              prefix_tokens=prefix_tokens,
+                                              google_search=self.client.google_search)
                 except Exception as exc:  # noqa: BLE001 - uncached is slower, not wrong
                     logger.warning("[GEMINI-CACHE] create failed (%s); wave %d runs on implicit caching",
                                    exc, wave_number)
@@ -897,6 +942,10 @@ class GeminiTranslator:
             self._log_usage(chapter_id, response)
             if response.termination in _BLOCKED_TERMINATIONS:
                 try:
+                    # Stamp what this run has finished so far: the handoff
+                    # inherits only accepted chapters, and the run's own stamp
+                    # comes at the end.
+                    _update_manifest_after_translation(self.work_dir, set(written), unfinished)
                     text = self._safety_fallback_translate(
                         path, chapter_id, _block_error(chapter_id, response, "batch translation")
                     )
@@ -911,11 +960,38 @@ class GeminiTranslator:
                 unfinished.pop(chapter_id, None)
                 continue
             if response.termination == LLMTermination.MAX_OUTPUT:
-                # A batch job cannot continue mid-flight. Persisting the
-                # fragment would stamp it completed forever, so it stays
-                # pending for the synchronous path, which can continue.
-                unfinished[chapter_id] = "max_output — truncated, not persisted; re-run synchronously"
-                logger.error("[GEMINI-BATCH] %s hit the output ceiling; NOT persisted", chapter_id)
+                # A batch job cannot continue mid-flight: generateContent is
+                # capped at 32K per request and the Batch API has no hop loop
+                # to carry a continuation_token. Persisting the fragment
+                # would stamp it completed forever, so it is never written.
+                # Instead the chapter is re-run on the synchronous long-decode
+                # path, which can continue. That path bills at the full output
+                # rate -- batch.max_output_sync_fallback: false opts out and
+                # leaves the chapter pending, as before.
+                if not bool(get_gemini_batch_config().get("max_output_sync_fallback", True)):
+                    unfinished[chapter_id] = "max_output — truncated, not persisted; re-run synchronously"
+                    logger.error("[GEMINI-BATCH] %s hit the output ceiling; NOT persisted", chapter_id)
+                    continue
+                logger.warning(
+                    "[GEMINI-BATCH] %s hit the batch output ceiling (truncated); discarding it and "
+                    "re-translating on the synchronous long-decode path", chapter_id,
+                )
+                try:
+                    # translate_chapter commits to the continuity ledger itself,
+                    # so nothing below may commit a second time.
+                    text = self.translate_chapter(path, {"chapter_id": chapter_id})
+                except Exception as exc:  # noqa: BLE001 - chapter stays pending, loudly
+                    unfinished[chapter_id] = f"max_output — batch truncated; sync long-decode failed: {exc}"
+                    logger.error("[GEMINI-BATCH] %s sync fallback failed: %s", chapter_id, exc)
+                    continue
+                sync_path, sync_blocking = self._write_chapter(chapter_id, text)
+                if sync_blocking:
+                    unfinished[chapter_id] = "fidelity gate: " + "; ".join(sync_blocking)
+                    logger.error("[GEMINI-FIDELITY] %s: %s; sync fallback written but NOT completed",
+                                 chapter_id, "; ".join(sync_blocking))
+                    continue
+                written[chapter_id] = sync_path
+                unfinished.pop(chapter_id, None)
                 continue
             text, leaked_blocks = sanitize_chapter_output(response.content)
             text = _CJK_LEAK_RE.sub("", text)

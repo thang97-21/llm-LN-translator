@@ -61,6 +61,7 @@ from src.utility.prep.block_assembler import AssemblyError, assemble_context_xml
 from src.utility.prep.block_prompts import (
     FLASH_BLOCKS,
     PRO_BLOCKS,
+    block_extra_note,
     build_flash_common_prefix,
     build_flash_user_message,
     build_pro_user_message,
@@ -255,6 +256,7 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
     except AssemblyError as exc:
         raise ParallelPrepError(f"Phase 1 (Pro root extraction) failed: {exc}") from exc
     injected_roster_xml = ET.tostring(pro_fragments["character_roster"], encoding="unicode")
+    name_map = pro_fragments["name_map"]
 
     # ── Phase 2a: Flash cache-warming (sequential, exactly one call) ────────
     # system_shared + shared_prefix already hit off Phase 1's own call (see
@@ -266,7 +268,9 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
     warm_raw, warm_cache = _call_deepseek(
         model=flash_model,
         system=system_shared,
-        user_message=build_flash_user_message(common_prefix, warming_block),
+        user_message=build_flash_user_message(
+            common_prefix, warming_block, block_extra_note(warming_block, chapters, name_map)
+        ),
         max_output_tokens=flash_max_tokens,
         thinking=flash_thinking,
         effort=flash_effort,
@@ -288,7 +292,9 @@ def run_parallel_prep(volume_id: str, series_id: Optional[str] = None) -> Dict[s
         raw, cache_stats = _call_deepseek(
             model=flash_model,
             system=system_shared,
-            user_message=build_flash_user_message(common_prefix, block_name),
+            user_message=build_flash_user_message(
+                common_prefix, block_name, block_extra_note(block_name, chapters, name_map)
+            ),
             max_output_tokens=flash_max_tokens,
             thinking=flash_thinking,
             effort=flash_effort,

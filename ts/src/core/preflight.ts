@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pipelineRoot, pythonCommand } from './mtls.js';
 import type { Preflight } from './types.js';
 
-const BASE_IMPORTS = 'lxml,bs4,PIL,yaml,mcp';
+const BASE_IMPORTS = 'lxml,bs4,PIL,yaml,dotenv,tiktoken,mcp';
 const DEFAULT_API_KEY_ENVS: Readonly<Record<string, string>> = {
   deepseek: 'DEEPSEEK_API_KEY',
   qwen: 'DASHSCOPE_API_KEY',
@@ -64,7 +64,9 @@ export function runPreflight(): Preflight {
   const requirements = resolvePreflightRequirements(configText);
   const apiKeyPresent = envHasApiKey(requirements.apiKeyEnv);
   const python = pythonCommand();
-  const repairCommand = `${python} -m pip install -r requirements.txt`;
+  const repairCommand = process.platform !== 'win32' && python === 'python3'
+    ? './mtl.sh list'
+    : `${python} -m pip install -r requirements.txt`;
   const version = spawnSync(python, ['--version'], { cwd: pipelineRoot, encoding: 'utf8', windowsHide: true });
   if (version.status !== 0) return { python, pythonStatus: 'missing', importsStatus: 'missing', mcpStatus: 'missing', apiKeyPresent, repairCommand, detail: `Python interpreter could not start: ${python}` };
   const imports = spawnSync(python, ['-c', `import ${requirements.imports}`], { cwd: pipelineRoot, encoding: 'utf8', windowsHide: true });

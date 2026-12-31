@@ -168,7 +168,7 @@ h1.post-header-title {
 }
 
 h2 {
-  font-size: 1.2em;
+  font-size: 1.08em;
   margin-top: 1em;
   margin-bottom: 0.5em;
   text-indent: 0;
@@ -204,10 +204,86 @@ p.section-break {
   page-break-inside: avoid;
 }
 
-/* Blockquotes + lyrics */
+/* Blockquotes + SNS/LINE messaging + lyrics */
+blockquote.blockquote {
+  text-indent: 0;
+  margin: 0.75em 1.25em;
+  padding-left: 0.75em;
+  border-left: 2px solid #bbbbbb;
+}
+
 p.blockquote {
   text-indent: 0;
-  margin: 0.35em 1.25em;
+  margin: 0.35em 0;
+}
+
+div.sns-thread {
+  text-indent: 0;
+  margin: 0.85em 0.25em;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 0.92em;
+  line-height: 1.45;
+  hyphens: none;
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  adobe-hyphenate: none;
+}
+
+div.sns-message {
+  text-indent: 0;
+  margin: 0.45em 0;
+  padding: 0.5em 0.85em;
+  border: 1px solid #9a9fa6;
+  border-color: rgba(128, 128, 128, 0.35);
+  border-radius: 0.85em;
+  background-color: #f4f5f6;
+  background-color: rgba(128, 128, 128, 0.10);
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+p.sns-header {
+  text-indent: 0;
+  margin: 0 0 0.2em 0;
+  font-size: 0.85em;
+  text-align: left;
+  hyphens: none;
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  adobe-hyphenate: none;
+}
+
+span.sns-sender {
+  font-weight: bold;
+}
+
+span.sns-time {
+  font-size: 0.9em;
+  opacity: 0.75;
+  margin-left: 0.4em;
+}
+
+p.sns-line {
+  text-indent: 0;
+  margin: 0;
+  text-align: left;
+  hyphens: none;
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  adobe-hyphenate: none;
+}
+
+p.sns-meta {
+  text-indent: 0;
+  margin: 0.25em 0 0 0;
+  font-size: 0.8em;
+  text-align: right;
+  opacity: 0.75;
+  hyphens: none;
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  adobe-hyphenate: none;
 }
 
 div.poem {
@@ -339,6 +415,7 @@ section[epub|type~="toc"] a {
   }
   a { color: #64b5f6; }
   a:visited { color: #ce93d8; }
+  div.sns-message { border-color: rgba(255, 255, 255, 0.22); background-color: rgba(255, 255, 255, 0.06); }
 }
 
 /* Responsive Design */
@@ -348,7 +425,7 @@ section[epub|type~="toc"] a {
     margin-bottom: 0.5em;
   }
   h1 { font-size: 1.3em; }
-  h2 { font-size: 1.1em; }
+  h2 { font-size: 1.12em; }
 }
 '''
 

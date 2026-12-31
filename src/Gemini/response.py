@@ -82,6 +82,7 @@ def interaction_to_llm_response(
     text_parts: List[str] = []
     summaries: List[str] = []
     step_errors: List[Dict[str, Any]] = []
+    search_queries: List[str] = []
     thought_total = thought_with_text = 0
     for step in steps:
         step_type = str(step.get("type") or "")
@@ -107,6 +108,10 @@ def interaction_to_llm_response(
                     blocks.append(LLMContentBlock(type="provider_block", payload=item))
         elif step_type == "user_input":
             continue  # only present on interactions.get; it is our own envelope
+        elif step_type == "google_search_call":
+            queries = as_dict(step.get("arguments") or {}).get("queries") or []
+            search_queries.extend(str(q) for q in queries if q)
+            blocks.append(LLMContentBlock(type="provider_block", payload=step))
         else:
             blocks.append(LLMContentBlock(type="provider_block", payload=step))
 
@@ -157,6 +162,7 @@ def interaction_to_llm_response(
             "errors": errors,
             "service_tier": service_tier,
             "thinking_blocks": {"total": thought_total, "with_text": thought_with_text},
+            "google_search_queries": search_queries,
             "usage_raw": usage_raw,
             # Long Decode: set on an `incomplete` interaction whose decoding
             # can be resumed by passing it back unchanged on the next create.

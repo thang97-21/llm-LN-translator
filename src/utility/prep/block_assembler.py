@@ -109,6 +109,9 @@ def validate_cross_block_consistency(root: ET.Element, chapter_ids: Iterable[str
     for chapter in root.iterfind("chapter_plan/chapter"):
         where = f"chapter_plan[{chapter.get('id')}]"
         planned.add(chapter.get("id"))
+        for tag in dict.fromkeys(child.tag for child in chapter):
+            if tag not in ("cast", "section", "signal"):
+                warnings.append(f"{where}: nothing reads <{tag}>, so its content is lost")
         for row in chapter.iterfind("cast"):
             name, mode = row.get("name"), row.get("mode")
             if cast and name not in cast:

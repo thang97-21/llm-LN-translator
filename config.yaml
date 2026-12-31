@@ -34,8 +34,51 @@ paths:
 prep:
   # deepseek runs the cached multi-turn path (with the unified and parallel
   # paths as selectable recovery routes); openai runs the Responses route
-  # below. Any other value is refused rather than falling through.
-  provider: deepseek                 # deepseek | openai
+  # below; gemini runs the Interactions route with forced JSON output.
+  # Any other value is refused rather than falling through.
+  provider: deepseek                 # deepseek | openai | gemini
+
+  # Google Gemini Interactions prep route. Shares the exact DeepSeek prep
+  # prompt, block schemas, and JSON-node output contract, with a strict JSON
+  # Schema enforced via Interactions response_format (type: text,
+  # mime_type: application/json, schema: ...). Runs sequentially in
+  # MULTITURN_BLOCK_ORDER with previous_interaction_id chaining so later
+  # blocks see earlier accepted decisions over Gemini's implicit cache.
+  gemini:
+    model: gemini-4-neon             # Neon supersedes Argon; gemini-4-argon | gemini-4-carbon | gemini-3.8-flash | gemini-3.6-flash | gemini-3.1-pro-preview
+    api_key_env: GEMINI_API_KEY      # falls back to GOOGLE_API_KEY
+    prompt: src/Deepseek/prompt/prep_prompt_deepseek_en.xml
+    http_timeout_seconds: 900
+    service_tier: standard
+    response_mime_type: application/json
+    strict_json_schema: true
+    max_attempts: 2
+    resume_completed_blocks: true
+    use_previous_interaction: true
+    generation:
+      max_output_tokens: 65536
+    thinking:
+      level: high
+      summaries: auto
+    grounding:
+      google_search: true
+    streaming:
+      enabled: true
+    long_decode:
+      enabled: true
+    # Batch mode (generateContent Batch API): packs all 11 blocks into a
+    # single batch job with strict response_mime_type + response_json_schema.
+    # Half-price with a 24h target turnaround (JOB_STATE_EXPIRED at 48h).
+    # Set enabled: true to use batch mode instead of the sequential chain.
+    batch:
+      enabled: true
+      completion_window: 48h
+      poll_seconds: 60
+      max_wait_seconds: 172800
+      max_attempts: 2
+      inline_limit_bytes: 16777216
+      resume_completed_blocks: true
+      persistence_file: .context/gemini_prep_batch_state.json
 
   # OpenAI Responses prep route. It reuses the DeepSeek prep prompt's block
   # schemas and JSON-node output contract, then submits the prep blocks as two
@@ -79,7 +122,7 @@ prep:
   api_key_env: DEEPSEEK_API_KEY
   prompt: src/Deepseek/prompt/prep_prompt_deepseek_en.xml
   max_output_tokens: 384000
-  effort: high                       # output_config.effort for every prep
+  effort: max                       # output_config.effort for every prep
                                        # Pro call (unified path's single call,
                                       # and the parallel path's phase1_pro_root)
   http_timeout_seconds: 900
@@ -147,7 +190,7 @@ prep:
     fallback_to_unified: false         # do not launch a second expensive
                                         # strategy automatically after failure;
                                         # keep artifacts for an explicit retry
-    flash_model: deepseek-flash
+    flash_model: deepseek-v4-pro
     flash_thinking: true                # false sends thinking:{type:disabled}
                                         # for every Flash call
     flash_max_output_tokens: 384000     # each call returns ONE block, not
@@ -160,7 +203,7 @@ prep:
                                         # without meaningfully raising cost on
                                         # the cheap blocks (validation_audit
                                         # used all of 626).
-    flash_effort: max                 # output_config.effort for every Flash
+    flash_effort: xhigh                 # output_config.effort for every Flash
                                         # call in Phase 2 (warming + parallel)
     warming_block: voice_fingerprints  # which block the lone sequential
                                         # cache-warming call (Phase 2a) fills
@@ -189,9 +232,9 @@ prep:
                                   # (a model/endpoint change resets the prefix) is
                                   # re-run anyway, so later turns can still see it.
                                   # `mtl.py prep --force-rerun` overrides per run.
-    flash_model: deepseek-flash
+    flash_model: deepseek-v4-pro
     thinking: true                      # false sends thinking:{type:disabled}
-    effort: max                        # output_config.effort for every turn
+    effort: max                          # output_config.effort for every turn
     max_output_tokens: 384000            # per-block ceiling — one turn returns
                                          # ONE block's JSON envelope, not the
                                          # whole document
@@ -242,7 +285,7 @@ translation:
   # Retry Refused Chapters has its own paid route, independent of provider above.
   retry_model:
     provider: deepseek
-    model: deepseek-flash
+    model: deepseek-v4-pro
     thinking:
       enabled: true
       effort: max
@@ -516,6 +559,10 @@ translation:
       # parentheses, CJK punctuation, ideographic spaces).
       cjk_cleanup: false
 
+      # Write every ellipsis as the single character … (the Gemini and
+      # Anthropic house style); DeepSeek tends to mix it with three periods.
+      ellipsis_house_style: true
+
       # Salvage chapters accidentally emitted into reasoning_content
       # instead of content (known DeepSeek API edge case).
       salvage_reasoning_leaked_answer: true
@@ -732,14 +779,25 @@ translation:
   # (not an Anthropic-compatible passthrough the way DeepSeek/Qwen do).
   #
   # Scoped, deliberately, to the current Claude-5 family that shares one
-  # capability profile end to end: claude-opus-5-5 (default), claude-sonnet-5-5,
+  # capability profile end to end: claude-opus-5-6, claude-sonnet-5-6,
+  # claude-opus-5-5 (default), claude-sonnet-5-5,
   # claude-sonnet-5, claude-opus-5, claude-fable-5-1, claude-fable-5-2,
-  # claude-haiku-5-5 — all seven adaptive-thinking-only,
+  # claude-haiku-5-5 — all nine adaptive-thinking-only,
   # 1M context, 128K max output, and a hard 400 on any non-default
   # temperature/top_p/top_k regardless of thinking state. Claude Haiku 4.5
   # (manual budget_tokens thinking, 200K context, 64K output) stays out of
   # scope by design; Haiku 5.5 dropped all three of those, which is why it
   # is in.
+  #
+  # claude-opus-5-6 / claude-sonnet-5-6 (added 2026-12-24 ALONGSIDE the 5.5
+  # pair): $4/$20 with $0.20 cache reads, and $2/$10 with $0.10 cache reads.
+  # Thinking cannot be disabled on either; Sonnet 5.6 also rejects Sonnet
+  # 5.5's between_tools. Effort defaults to "medium" (always sent explicitly
+  # here). Both 400 on a replayed thinking block whose prefix changed, so the
+  # ledger stores their finished chapters without thinking. Advisor advice is
+  # always encrypted; Sonnet 5.6 rejects a Sonnet 5.5 advisor.
+  # Source: platform.claude.com/docs/en/models/opus-5-6/migration-guide and
+  # .../sonnet-5-6/migration-guide (fetched 2026-12-24)
   #
   # claude-fable-5-2 (added 2026-11-10 ALONGSIDE claude-fable-5-1): $8/$40
   # per MTok, cache reads $0.20, batch $4/$20. Thinking always on (disabled
@@ -811,7 +869,7 @@ translation:
     # (claude-opus-4-8 or claude-sonnet-5 as advisor, readable
     # advisor_result), set this to claude-sonnet-5 instead: that executor is
     # still fully supported and untouched by the sonnet-5-5 migration.
-    model: claude-sonnet-5-5      # claude-opus-5-5 | claude-sonnet-5-5 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1 | claude-fable-5-2 | claude-haiku-5-5
+    model: claude-sonnet-5-6      # claude-opus-5-6 | claude-sonnet-5-6 | claude-opus-5-5 | claude-sonnet-5-5 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1 | claude-fable-5-2 | claude-haiku-5-5
     endpoint: https://api.anthropic.com
     api_key_env: ANTHROPIC_API_KEY
     anthropic_version: "2023-06-01"
@@ -830,7 +888,8 @@ translation:
 
     # ── Adaptive Thinking ────────────────────────────────────────────────────
     thinking:
-      # Master toggle. claude-fable-5-1, claude-fable-5-2 and claude-opus-5-5 reject
+      # Master toggle. claude-fable-5-1, claude-fable-5-2, claude-opus-5-5,
+      # claude-opus-5-6 and claude-sonnet-5-6 reject
       # thinking:{type:"disabled"} outright (and budget_tokens likewise) —
       # thinking is always on and the client keeps it on for those models
       # even if this is set to false. Lower effort instead.
@@ -910,7 +969,7 @@ translation:
       # ledger is empty (a genuinely fresh volume) — a resumed volume already
       # has history and skips this. Set 0 to batch from the first chapter and
       # accept that wave 1 is internally blind.
-      seed_chapters: 1
+      seed_chapters: 2
 
       # Route the seed through the batch endpoint as its own wave of one.
       # The seed only has to LAND before the next wave is built, not run
@@ -979,7 +1038,7 @@ translation:
     # drift, locked-anchor collisions, register calls) in a single consult —
     # not two separate advisor pairings.
     advisor:
-      enabled: true             # ON for the claude-sonnet-5-5 executor with a
+      enabled: false             # ON for the claude-sonnet-5-5 executor with a
                                   # claude-sonnet-5-5 advisor (listed pairing).
                                   # Opus 5.5 -> Opus 5.5 was confirmed by live
                                   # use (2026-09-24). First test volume: 3e35fe.
@@ -1028,7 +1087,7 @@ translation:
       # A claude-haiku-5-5 executor pairs with itself, Sonnet 5 / 5.5, Opus
       # 4.7+, or any Fable / Mythos model; plaintext vs encrypted follows the
       # advisor picked, as on claude-sonnet-5.
-      model: claude-fable-5-2      # claude-opus-4-8 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1 | claude-fable-5-2 | claude-opus-5-5 | claude-sonnet-5-5 | claude-haiku-5-5
+      model: claude-fable-5-2      # claude-opus-4-8 | claude-sonnet-5 | claude-opus-5 | claude-fable-5-1 | claude-fable-5-2 | claude-opus-5-5 | claude-sonnet-5-5 | claude-haiku-5-5 | claude-opus-5-6 | claude-sonnet-5-6
       max_tokens: 24000          # validated in Run 8
       max_uses: 2                # per-request cap (the tool has no per-conversation cap)
       max_pause_resumes: 2       # resend budget for stop_reason: pause_turn
@@ -1203,7 +1262,7 @@ translation:
   # generateContent Batch API in waves, with an explicit CachedContent per
   # wave when it pays. Select with translation.provider: gemini.
   gemini:
-    model: gemini-4-argon          # gemini-4-argon | gemini-4-carbon | gemini-3.8-flash | gemini-3.6-flash | gemini-3.1-pro-preview
+    model: gemini-4-neon             # Neon supersedes Argon; gemini-4-argon | gemini-4-carbon | gemini-3.8-flash | gemini-3.6-flash | gemini-3.1-pro-preview
     api_key_env: GEMINI_API_KEY      # falls back to GOOGLE_API_KEY
     http_timeout_seconds: 900
     master_prompt: src/Gemini/prompts/master_prompt_gemini_en.md
@@ -1221,10 +1280,9 @@ translation:
       # looping. The client never sends them.
 
     thinking:
-      # low | medium | high on 3.8 Flash, 3.1 Pro, gemini-4-argon and
-      # gemini-4-carbon ("minimal" is a 400 on 3.8 Flash and unlisted for
-      # Argon; Carbon's table is assumed to match Argon's); 3.6 Flash also
-      # accepts minimal. Argon's API default is medium. Validated at startup.
+      # Neon: low | medium | high (API default) | xhigh. Argon/Carbon,
+      # 3.8 Flash and 3.1 Pro: low | medium | high; 3.6 Flash also accepts
+      # minimal. Unsupported combinations are rejected at startup.
       # 3.8 Flash defaults to medium on the API; high is the literary default
       # here, pending a sweep on this route's own chapters.
       level: high
@@ -1235,6 +1293,12 @@ translation:
       # Streams for connection liveness, then reads the stored interaction
       # back with interactions.get() -- lossless, unlike reassembled deltas.
       enabled: true
+
+    grounding:
+      # Server-side Google Search grounding so the model can verify real-world
+      # references (people, works, games, companies, places) against Wikipedia
+      # and primary sources during Orient, even when context.xml lists them.
+      google_search: true
 
     # ── Conversation (server-side chain + local ledger) ─────────────────────
     conversation:
@@ -1253,23 +1317,21 @@ translation:
       summary_tail_chars: 480
       previous_chapter_tail_chars: 1200
 
-    # ── Long Context + Long Decode (gemini-4-argon / gemini-4-carbon ONLY) ──
-    # Inert on every other model regardless of these switches. Carbon is
-    # gated on Argon's behavior. Probed 2026-11-10: the Interactions API
-    # accepts background=true with max_output_tokens above 65,536 on Carbon;
-    # chunked decode on a genuinely long output is not yet confirmed.
+    # ── Long Context + Long Decode (Neon / Argon / Carbon) ────────────────
+    # Inert on other supported models. Neon's unified 1M window and long
+    # decode are documented officially (checked 2026-11-23).
     long_context:
       enabled: true
       # One window SHARED by input, thinking and output. The ledger compacts
       # against (context_window - output reservation), and the reservation
       # is the active output ceiling -- long_decode.max_output_tokens when
-      # long decode is on. Overrides conversation.context_window on Argon
-      # and Carbon.
+      # long decode is on. Overrides conversation.context_window on Neon,
+      # Argon and Carbon.
       context_window: 1048576
     long_decode:
-      enabled: true
+      enabled: false
       # Must exceed 65536 or long decode stays off. Sent with background=true
-      # (foreground requests above 64K are a 400) and clamped per request to
+      # (the server runs continuation hops) and clamped per request to
       # the window minus the estimated input. Not "the rest of the window":
       # the model ignores length targets and every token bills as output.
       max_output_tokens: 262144
@@ -1282,9 +1344,9 @@ translation:
     # caching through the chain. Batch waves put their shared prefix (system
     # instruction + replayed chapters) in one CachedContent when the estimated
     # saving beats the hourly storage cost by break_even_margin.
-    # gemini-4-argon / gemini-4-carbon: this whole block is inert -- explicit
+    # Neon / Argon / Carbon: this whole block is inert -- explicit
     # caching is not supported (Carbon's models.get lists no createCachedContent).
-    # Argon rides implicit caching on shared prefixes of 6,144+
+    # Neon caches implicitly from 4,096 tokens. Argon uses 6,144+
     # tokens (durable caching on by default per Google's Gemini Enterprise
     # Argon guide; no switch exists on either API), so static content
     # stays at the start of the prompt: master policy, then volume context.
@@ -1305,12 +1367,20 @@ translation:
     batch:
       enabled: true
       wave_size: 4                   # 1 = full sequential continuity at batch prices
-      seed_chapters: 1
+      seed_chapters: 2
       seed_via_batch: true
       poll_seconds: 60
       completion_window: 48h         # JOB_STATE_EXPIRED fires at 48h
       inline_limit_bytes: 16777216   # larger waves go through an uploaded JSONL file
       persistence_file: .context/gemini_batch_state.json
+      # generateContent caps each request at 64K on Neon, 32K on Argon/Carbon
+      # (thinking included). The Batch API cannot continue past that cap;
+      # raising max_output_tokens there is
+      # a 400, not a longer answer. A chapter that comes back truncated
+      # (MAX_TOKENS) is discarded and re-run through the sync long-decode path
+      # (Interactions, background + continuation), which bills at the full
+      # output rate instead of the batch discount. false = leave it pending.
+      max_output_sync_fallback: true
       # Batch-only: Interactions exposes no safety_settings, generateContent
       # does. Leave empty for API defaults.
       # safety_settings:
@@ -1430,8 +1500,9 @@ builder:
   # point converter_path at the checkout. Do not vendor it into this repo.
   xtc:
     enabled: false
-    # Cloned outside this repo per the "do not vendor" note above.
-    converter_path: "D:/epub-to-xtc-converter"
+    # Path to the converter checkout (relative to repo root, or absolute/env-var;
+    # override per machine with XTC_CONVERTER_PATH).
+    converter_path: "epub-to-xtc-converter"
     node_bin: ""              # blank = find 'node' on PATH
     format: xtc               # xtc (1-bit) | xtch (2-bit grayscale, ~2x size)
     # XTEINK-spec'd Bookerly (serif, matches the Kindle reading face). The
@@ -1446,7 +1517,7 @@ builder:
     # are a different, CrossPoint-firmware-native bitmap format ("CPFONT"
     # magic header) for the device's own on-firmware renderer — CREngine's
     # FreeType-based rasterizer cannot load them; only real TTF/OTF works.
-    font_path: "D:/epub-to-xtc-converter/fonts/Bookerly-Regular.ttf"
+    font_path: "epub-to-xtc-converter/fonts/Bookerly-Regular.ttf"
     timeout_seconds: 1800
     # Passed through to the converter's settings.json verbatim (deep-merged
     # over the defaults its own `init` generates). The schema belongs to that

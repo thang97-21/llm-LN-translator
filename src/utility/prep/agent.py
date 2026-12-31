@@ -18,14 +18,20 @@ import json
 import logging
 import os
 import re
-import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from xml.etree import ElementTree as ET
 
 from src.Deepseek.common.atomic_io import atomic_write_json, atomic_write_text
+from src.Deepseek.common.ateji import candidate_note
 from src.Deepseek.common.config import WORK_DIR, get_config_section
+from src.utility.bible.core import BibleError, find_series, opf_title_jp
+from src.utility.bible.generator import (
+    generate_bible_from_prequels,
+    resolve_bible_dir,
+    resolve_bible_display_info,
+)
 from src.utility.prep.block_prompts import MULTITURN_BLOCK_ORDER
 
 logger = logging.getLogger(__name__)
@@ -144,51 +150,8 @@ def _wrap_jp_chapters(chapters: List[Tuple[str, str]]) -> str:
     return "\n".join(parts)
 
 
-def _extract_opf_title_jp(context_xml_text: str) -> str:
-    try:
-        root = ET.fromstring(context_xml_text)
-    except ET.ParseError:
-        return ""
-    opf = root.find("opf_metadata")
-    if opf is None or not opf.text:
-        return ""
-    try:
-        opf_data = json.loads(opf.text)
-    except (json.JSONDecodeError, TypeError):
-        return ""
-    for key in ("dc_title_jp", "title", "dc:title"):
-        value = opf_data.get(key)
-        if value:
-            return str(value).strip()
-    return ""
-
-
 def _slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
-
-
-_EDITION_TAG_RE = re.compile(r"[【［\[][^】］\]]*(?:特典|特別版|電子|限定)[^】］\]]*[】］\]]")
-_LABEL_TAG_RE = re.compile(r"[(（][^)）]*文庫[^)）]*[)）]")
-# A volume marker ends the title or is set off from a subtitle by a space or a
-# wave dash; a number inside the title itself (クラスで2番目) is neither.
-_VOLUME_MARKER_RE = re.compile(
-    r"^(?P<series>.+?)[\s　]*(?:第?[0-9０-９]{1,2}巻?|[①-⑳]|[Ⅰ-Ⅻ])(?:[\s　～〜~].*)?$"
-)
-
-
-def derive_series_title_jp(title_jp: str) -> str:
-    """A volume's JP title without edition tags, label, volume number, or the
-    subtitle that follows the number."""
-    title = _LABEL_TAG_RE.sub("", _EDITION_TAG_RE.sub("", title_jp or "")).strip()
-    match = _VOLUME_MARKER_RE.match(title)
-    return match.group("series").strip() if match else title
-
-
-def _title_key(title: str) -> str:
-    """Comparison form: width-folded, with punctuation and spacing removed.
-    Stores and hand-written bibles disagree on both."""
-    title = re.sub(r"[【［][^】］]*[】］]", "", title or "")
-    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", title)).lower()
 
 
 def discover_series_bible(
@@ -212,27 +175,12 @@ def discover_series_bible(
             return explicit_series_id, _load_bible_json(candidate)
         return None
 
-    title_jp = _extract_opf_title_jp(context_xml_text)
-    if not title_jp:
+    try:
+        title_jp = opf_title_jp(ET.fromstring(context_xml_text))
+    except ET.ParseError:
         return None
-    title_key = _title_key(title_jp)
-    series_key = _title_key(derive_series_title_jp(title_jp))
-
-    for folder in sorted(bible_dir.iterdir()):
-        if not folder.is_dir():
-            continue
-        pack_path = folder / "series_pack.json"
-        if not pack_path.exists():
-            continue
-        try:
-            pack = json.loads(pack_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            continue
-        pack_key = _title_key(str(pack.get("series_title_jp") or ""))
-        if pack_key and series_key and (pack_key in title_key or pack_key.startswith(series_key)):
-            return folder.name, _load_bible_json(folder)
-
-    return None
+    series_id = find_series(bible_dir, title_jp)
+    return (series_id, _load_bible_json(bible_dir / series_id)) if series_id else None
 
 
 def _load_bible_json(bible_folder: Path) -> Dict[str, Any]:
@@ -311,7 +259,7 @@ def _count_characters(root: ET.Element) -> int:
     return len(roster.findall("character"))
 
 
-# Prep generates ten blocks. opf_metadata comes from the Librarian and passes
+# Prep generates eleven blocks. opf_metadata comes from the Librarian and passes
 # through unchanged; the two runtime blocks belong to other features.
 SCHEMA_VERSION = "2.0"
 PREP_BLOCK_NAMES = tuple(MULTITURN_BLOCK_ORDER)
@@ -348,6 +296,40 @@ def _normalize_document(root: ET.Element) -> None:
     )
 
 
+# Tags prep's model invents to group a chapter's rows. "cast" is also a real row,
+# so it counts as a group only when it names nobody.
+_PLAN_GROUPS = ("casts", "sections", "signals", "scenes")
+
+
+def _unwrap_chapter_plan(root: ET.Element) -> None:
+    """Take a chapter's rows out of <cast>, <sections>, or <signals> groups.
+    Readers look directly under <chapter>, so grouped rows would all be lost."""
+    def unwrap(parent: ET.Element) -> None:
+        children: List[ET.Element] = []
+        for child in parent:
+            unwrap(child)
+            grouped = child.tag in _PLAN_GROUPS or (child.tag == "cast" and not child.get("name"))
+            children.extend(child if grouped else (child,))
+        parent[:] = children
+
+    for chapter in root.iterfind("chapter_plan/chapter"):
+        unwrap(chapter)
+
+
+def _repair_misplaced_text(root: ET.Element) -> None:
+    """Move words the model put beside an element back inside it. Readers take
+    an element's own text, so a note="..." or a nested <text> would be lost."""
+    for entry in root.iterfind("name_map/entry"):
+        note = entry.attrib.pop("note", "").strip()
+        if note and note not in (entry.text or ""):
+            entry.text = " ".join(filter(None, ((entry.text or "").strip(), note)))
+    for block in PREP_BLOCK_NAMES:
+        for element in root.iterfind(f"{block}//*"):
+            if len(element) == 1 and element[0].tag == "text" and not (element.text or "").strip():
+                element.text = element[0].text
+                element.remove(element[0])
+
+
 def _finalize_and_write(
     work_dir: Path,
     context_path: Path,
@@ -362,16 +344,37 @@ def _finalize_and_write(
     update manifest.json, extract the translation brief, build the receipt.
     Split out so the parallel cache-warmed path (parallel_agent.py) doesn't
     reimplement it — same output contract, different way of filling blocks."""
+    from src.Deepseek.common import foreign_names
+    from src.Deepseek.common.source_checks import source_warnings
     from src.utility.prep.block_assembler import validate_cross_block_consistency
 
     _normalize_document(root)
+    _unwrap_chapter_plan(root)
+    _repair_misplaced_text(root)
     warnings = validate_cross_block_consistency(root, [chapter_id for chapter_id, _ in chapters])
+    warnings += source_warnings(root, chapters)
+    source = "\n".join(text for _, text in chapters)
+    warnings += [
+        f"foreign name: {jp}: {fault}" for jp, faults in foreign_names.name_faults(root, source).items() for fault in faults
+    ]
     for warning in warnings:
         logger.warning("[PREP] %s — check: %s", work_dir.name, warning)
     root.set("generated_by", generated_by)
     root.set("generated_at", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     if resolved_series_id:
         root.set("series_id", resolved_series_id)
+
+    bible_info = resolve_bible_display_info(
+        bible_match[0] if bible_match else "",
+        bible_data=bible_match[1] if bible_match else None,
+    )
+    if bible_info["bible_loaded"]:
+        root.set("bible_loaded", "true")
+        if bible_info["bible_label"]:
+            root.set("bible_label", bible_info["bible_label"])
+    else:
+        root.attrib.pop("bible_loaded", None)
+        root.attrib.pop("bible_label", None)
 
     ET.indent(root, space="  ")
     final_xml = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
@@ -394,6 +397,11 @@ def _finalize_and_write(
         "model_turns": len(PREP_BLOCK_NAMES),
         "runtime_owned_blocks": list(RUNTIME_BLOCK_NAMES),
         "schema_version": SCHEMA_VERSION,
+        "bible_loaded": bible_info["bible_loaded"],
+        "bible_id": bible_info["bible_id"],
+        "bible_hash": bible_info["bible_hash"],
+        "bible_title_en": bible_info["bible_title_en"],
+        "bible_label": bible_info["bible_label"],
         "validation": {"status": "warnings" if warnings else "passed", "warnings": warnings},
     }
     atomic_write_json(manifest_path, manifest)
@@ -401,6 +409,11 @@ def _finalize_and_write(
     brief_text = _extract_translation_brief(root)
     if brief_text:
         atomic_write_text(work_dir / "TRANSLATION_BRIEF.md", brief_text)
+
+    name_sheet = foreign_names.render_sheet(work_dir.name, root, source)
+    if name_sheet:
+        atomic_write_text(work_dir / foreign_names.SHEET, name_sheet)
+        logger.info("[PREP] %s — foreign names to approve before translating: %s", work_dir.name, work_dir / foreign_names.SHEET)
 
     blocks_populated = (["opf_metadata"] if opf_populated else []) + [
         name for name in PREP_BLOCK_NAMES if not _is_pending(root, name)
@@ -412,6 +425,11 @@ def _finalize_and_write(
         "series_id": resolved_series_id or "",
         "is_sequel": bool(bible_match),
         "bible_used": bible_match[0] if bible_match else "",
+        "bible_loaded": bible_info["bible_loaded"],
+        "bible_id": bible_info["bible_id"],
+        "bible_hash": bible_info["bible_hash"],
+        "bible_title_en": bible_info["bible_title_en"],
+        "bible_label": bible_info["bible_label"],
         "blocks_populated": blocks_populated,
         "blocks_pending": [n for n in PREP_BLOCK_NAMES if n not in blocks_populated],
         "blocks_total": len(PREP_DATA_BLOCK_NAMES),
@@ -463,30 +481,13 @@ def _replace_prep_block(root: ET.Element, new_element: ET.Element) -> None:
     root.append(new_element)
 
 
-def run_prep(
+def _dispatch_prep_route(
     volume_id: str,
     series_id: Optional[str] = None,
     *,
     force_rerun: bool = False,
+    prep_cfg: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Full pre-translation prep for one volume. See module docstring.
-
-    Dispatches to one of two alternative paths before falling through to the
-    unified single-call path below, each gated by its own config.yaml flag
-    and each with its own fallback_to_unified safety net on failure:
-
-      1. prep.multi_turn.enabled — the persisted, sequential DeepSeek-
-         conversation path (multiturn_agent.py). Checked FIRST: do not
-         enable this alongside prep.parallel at the same time.
-      2. prep.parallel.enabled — the cache-warmed concurrent fan-out path
-         (parallel_agent.py). See PARALLEL_PREP_GUIDE.md.
-
-    force_rerun re-asks every block on the multi-turn path even where a
-    completed artifact exists. Only that path resumes per block, so the flag
-    is inert for the other two — they have nothing partial to resume from.
-    """
-    prep_cfg = get_config_section("prep")
-
     selected_provider = str(prep_cfg.get("provider", "deepseek")).strip().lower()
     if selected_provider == "openai":
         from src.OpenAI.prep import run_openai_prep
@@ -494,12 +495,18 @@ def run_prep(
         return run_openai_prep(
             volume_id, series_id=series_id, force_rerun=force_rerun
         )
+    if selected_provider == "gemini":
+        from src.Gemini.prep import run_gemini_prep
+
+        return run_gemini_prep(
+            volume_id, series_id=series_id, force_rerun=force_rerun
+        )
     if selected_provider != "deepseek":
         # Fail loud: everything below is DeepSeek and bills as such, so a
         # stale config naming a retired route (minimax, glm) must not fall
         # through into it.
         raise PrepError(
-            f"Unsupported prep provider: {selected_provider!r}; expected deepseek or openai "
+            f"Unsupported prep provider: {selected_provider!r}; expected deepseek, openai, or gemini "
             "(the MiniMax and GLM cache-loop prep routes are retired)."
         )
 
@@ -547,10 +554,7 @@ def run_prep(
     existing_context_xml = context_path.read_text(encoding="utf-8")
     chapters = _read_jp_chapters(work_dir)
 
-    bible_dir = Path(prep_cfg.get("bible_dir", "bibles/"))
-    if not bible_dir.is_absolute():
-        from src.Deepseek.common.config import PIPELINE_ROOT
-        bible_dir = PIPELINE_ROOT / bible_dir
+    bible_dir = resolve_bible_dir(prep_cfg)
 
     bible_match = discover_series_bible(existing_context_xml, bible_dir, series_id)
     resolved_series_id = bible_match[0] if bible_match else series_id
@@ -563,6 +567,7 @@ def run_prep(
             "<bible_context>\n" + json.dumps(bible_data, ensure_ascii=False, indent=2) + "\n</bible_context>"
         )
     user_parts.append(_wrap_jp_chapters(chapters))
+    user_parts.append(candidate_note(chapters))
     user_message = "\n\n".join(user_parts)
 
     prep_prompt_path = Path(prep_cfg.get("prompt", "src/Deepseek/prompt/prep_prompt_deepseek_en.xml"))
@@ -596,4 +601,66 @@ def run_prep(
     )
     logger.info("[PREP] %s — done. %d/%d blocks populated.",
                 volume_id, len(receipt["blocks_populated"]), len(_BLOCK_NAMES))
+    return receipt
+
+
+def run_prep(
+    volume_id: str,
+    series_id: Optional[str] = None,
+    *,
+    force_rerun: bool = False,
+    create_bible_if_missing: bool = False,
+    prequel_volume_ids: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Full pre-translation prep for one volume. See module docstring.
+
+    When ``create_bible_if_missing`` is True and no series bible exists yet in
+    ``bibles/`` for this volume, generates a new bible first by merging matching
+    on-disk prequel volume(s) and binding all their translated ``EN/*.md``
+    chapters into a synthesis pass on the active ``prep.provider``.
+    """
+    prep_cfg = get_config_section("prep")
+    bible_gen_receipt: Optional[Dict[str, Any]] = None
+
+    if create_bible_if_missing:
+        work_dir = WORK_DIR / volume_id
+        context_path = work_dir / "context.xml"
+        if not context_path.exists():
+            raise PrepError(f"No context.xml at {context_path} — run extract first.")
+        bible_dir = resolve_bible_dir(prep_cfg)
+        existing_match = discover_series_bible(
+            context_path.read_text(encoding="utf-8"), bible_dir, series_id
+        )
+        if existing_match is None:
+            try:
+                bible_gen_receipt = generate_bible_from_prequels(
+                    volume_id,
+                    series_id=series_id,
+                    prequel_volume_ids=prequel_volume_ids,
+                    work_dir=WORK_DIR,
+                    bible_dir=bible_dir,
+                )
+            except BibleError as exc:
+                raise PrepError(str(exc)) from exc
+            series_id = bible_gen_receipt["series_id"]
+
+    receipt = _dispatch_prep_route(
+        volume_id,
+        series_id=series_id,
+        force_rerun=force_rerun,
+        prep_cfg=prep_cfg,
+    )
+    receipt["bible_created"] = bool(bible_gen_receipt)
+    if bible_gen_receipt is not None:
+        receipt["bible_generation"] = bible_gen_receipt
+        manifest_path = WORK_DIR / volume_id / "manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                prep_state = manifest.setdefault("pipeline_state", {}).setdefault("prep", {})
+                prep_state["bible_created"] = True
+                prep_state["bible_prequels"] = bible_gen_receipt.get("prequel_volumes", [])
+                atomic_write_json(manifest_path, manifest)
+            except (OSError, json.JSONDecodeError):
+                pass
     return receipt

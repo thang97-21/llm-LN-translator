@@ -48,9 +48,9 @@ from src.utility.prep.agent import (
 from src.utility.prep.block_assembler import _replace_block
 from src.utility.prep.block_prompts import (
     MULTITURN_BLOCK_ORDER,
-    _PRO_TASK_NOTE,
     block_contract_signature,
     build_multiturn_system_prompt,
+    block_extra_note,
     build_multiturn_task_suffix,
 )
 from src.utility.prep.json_xml_node import JsonNodeError, extract_json_node, node_to_element
@@ -519,7 +519,9 @@ def run_multiturn_prep(
         # (That truncation is also what this guard eliminates at the root: with
         # completed blocks skipped, no early turn is recommitted, so a restart
         # no longer discards the turns that came after it.)
-        signature = block_contract_signature(block_name)
+        name_map = node_to_element(artifacts["name_map"]) if "name_map" in artifacts else None
+        extra_note = block_extra_note(block_name, chapters, name_map)
+        signature = block_contract_signature(block_name, extra_note=extra_note)
         if resume_completed:
             reusable = _reusable_artifact(
                 artifacts_dir, block_name, manager.represented_chapter_ids, signature
@@ -547,7 +549,6 @@ def run_multiturn_prep(
             if manager.truncate_from(stale_name):
                 break
 
-        extra_note = _PRO_TASK_NOTE if block_name == "name_map" else ""
         task_suffix = build_multiturn_task_suffix(block_name, extra_note=extra_note)
         base_prompt = task_suffix
 

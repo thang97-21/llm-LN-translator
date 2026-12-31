@@ -32,6 +32,7 @@ from src.Deepseek.common.chapter_signals import (
 )
 from src.Deepseek.common.config import WORK_DIR, get_target_language
 from src.Deepseek.common.llm_types import LLMTermination
+from src.Deepseek.common.prior_chapters import sync_prior_conversation
 from src.Deepseek.common.refusal_guard import detect_refusal
 from src.Deepseek.common.structural_fidelity import parse_chapter_titles
 from src.Deepseek.translator.config import (
@@ -89,6 +90,21 @@ class WrongChapterError(RuntimeError):
 def _first_h1(text: str) -> Optional[str]:
     match = _FIRST_H1_RE.search(text or "")
     return " ".join(match.group(1).split()).casefold() if match else None
+
+
+_ELLIPSIS_RUN_RE = re.compile(r"(?:\.{3,}|…)+")
+
+
+def _house_ellipses(text: str) -> str:
+    """One "…" for every ellipsis run, as the Gemini and Anthropic prompts ask.
+
+    DeepSeek mixes "..." and "…" inside one volume. Illustration tags are
+    copied through untouched.
+    """
+    return "".join(
+        line if line.lstrip().startswith("![") else _ELLIPSIS_RUN_RE.sub("…", line)
+        for line in text.splitlines(keepends=True)
+    )
 
 
 class DeepSeekTranslator:
@@ -293,6 +309,13 @@ class DeepSeekTranslator:
             websearch_enable = chapter_qualifies_for_tools(self._chapter_signals.get(chapter_id), eps_band)
         else:
             websearch_enable = True
+
+        manager = self.client.conversation_manager
+        if manager is not None and manager.enabled and not self.dry_run:
+            # The ledger only knows chapters this route translated. Another
+            # provider's chapters, or a rerun of an earlier one, would leave it
+            # out of step with EN/.
+            sync_prior_conversation(manager, self.work_dir, chapter_id)
 
         response = self.client.generate(
             prompt=user_message,
@@ -536,6 +559,8 @@ class DeepSeekTranslator:
             text, _count = SceneBreakFormatter.format_scene_breaks(text)
         if self.post_processing.get("cjk_cleanup", True):
             text = _CJK_LEAK_RE.sub("", text)
+        if self.post_processing.get("ellipsis_house_style", True):
+            text = _house_ellipses(text)
         return text
 
     def _default_output_path(self, chapter_id: str) -> Path:

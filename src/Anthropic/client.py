@@ -75,6 +75,16 @@ handles refusals client-side (agent.py's DeepSeek fallback) and never sends
 `fallbacks`. Pricing is two-tier by prompt length; see token_telemetry.py.
 Source: claude-api skill's Haiku 5.5 migration guide and
 platform.claude.com/docs/en/about-claude/pricing (fetched 2026-11-10).
+
+claude-opus-5-6 and claude-sonnet-5-6 (released 2026-12-21, added 2026-12-24
+ALONGSIDE the 5.5 pair): same prices, 1M context and 128K output as their 5.5
+predecessors, effort default "medium" (always sent explicitly here). Neither
+can turn thinking off -- on Sonnet 5.6 that is a change from Sonnet 5.5, whose
+`between_tools` is now a 400. Both return a 400 by default, for every account,
+when the prefix of a replayed thinking block changed; see
+conversation.py::REPLAY_WITHOUT_THINKING_MODELS. Advice always comes back
+encrypted. Sources: platform.claude.com/docs/en/models/opus-5-6/migration-guide
+and .../sonnet-5-6/migration-guide (fetched 2026-12-24).
 """
 
 from __future__ import annotations
@@ -97,6 +107,7 @@ logger = logging.getLogger(__name__)
 # executor the plaintext Advisor Mode route (claude-opus-4-8 / claude-sonnet-5
 # as advisor) still works against, per ADVISOR_COMPATIBILITY below.
 SUPPORTED_MODELS = (
+    "claude-opus-5-6", "claude-sonnet-5-6",
     "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5-1",
     "claude-fable-5-2", "claude-haiku-5-5",
 )
@@ -114,7 +125,12 @@ SUPPORTED_MODELS = (
 # claude-haiku-5-5 is likewise absent: like claude-opus-5 it accepts
 # "disabled" at effort high or below, and the disabled branch never sends an
 # effort, so the plain "disabled" request is valid for it.
-THINKING_ALWAYS_ON_MODELS = ("claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5")
+#
+# claude-sonnet-5-6 IS here, unlike claude-sonnet-5-5: it rejects both
+# "disabled" and "between_tools".
+THINKING_ALWAYS_ON_MODELS = (
+    "claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6",
+)
 
 # claude-sonnet-5-5's equivalent of "disabled" is `thinking: {type:
 # "between_tools"}` -- sending "disabled" itself is a 400 on this model.
@@ -147,6 +163,8 @@ MODEL_ID_ALIASES = {
     "claude-sonnet-5.5": "claude-sonnet-5-5",
     "claude-opus-5.0": "claude-opus-5",
     "claude-opus-5.5": "claude-opus-5-5",
+    "claude-opus-5.6": "claude-opus-5-6",
+    "claude-sonnet-5.6": "claude-sonnet-5-6",
 }
 
 
@@ -207,31 +225,46 @@ def normalize_model_id(model: str) -> str:
 # guide): pairs with Opus 4.7 or later, Sonnet 5.5, Sonnet 5, any Fable or
 # Mythos model, or itself. Whether its advice is plaintext depends on the
 # advisor chosen, as on claude-sonnet-5 -- this executor forces nothing.
+#
+# claude-opus-5-6 / claude-sonnet-5-6 (added 2026-12-24): as executors AND as
+# advisors, straight from the advisor-tool page's Model compatibility table,
+# fetched that date. Sonnet 5.5 is a 400 as an advisor to Sonnet 5.6.
 _FABLE_5_2_ADVISORS = ("claude-fable-5-2", "claude-mythos-5-2")
 ADVISOR_COMPATIBILITY: Dict[str, tuple] = {
+    "claude-opus-5-6": (
+        "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6",
+        "claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
+        *_FABLE_5_2_ADVISORS,
+    ),
+    "claude-sonnet-5-6": (
+        "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6",
+        "claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
+        *_FABLE_5_2_ADVISORS,
+    ),
     "claude-opus-5-5": (
-        "claude-opus-5-5", "claude-mythos-5-1", "claude-fable-5-1", *_FABLE_5_2_ADVISORS,
+        "claude-opus-5-5", "claude-opus-5-6", "claude-mythos-5-1", "claude-fable-5-1", *_FABLE_5_2_ADVISORS,
     ),
     "claude-sonnet-5-5": (
-        "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5",
+        "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6",
         "claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
         *_FABLE_5_2_ADVISORS,
     ),
     "claude-sonnet-5": (
         "claude-mythos-5-1", "claude-fable-5-1", "claude-mythos-5", "claude-fable-5",
         "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5", "claude-opus-5-5",
+        "claude-opus-5-6", "claude-sonnet-5-6",
         *_FABLE_5_2_ADVISORS,
     ),
     "claude-opus-5": (
         "claude-mythos-5-1", "claude-fable-5-1", "claude-mythos-5", "claude-fable-5",
-        "claude-opus-5", "claude-opus-5-5", *_FABLE_5_2_ADVISORS,
+        "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6", *_FABLE_5_2_ADVISORS,
     ),
     "claude-fable-5-1": (
         "claude-mythos-5-1", "claude-fable-5-1", *_FABLE_5_2_ADVISORS,
     ),
     "claude-fable-5-2": _FABLE_5_2_ADVISORS,
     "claude-haiku-5-5": (
-        "claude-haiku-5-5", "claude-sonnet-5", "claude-sonnet-5-5",
+        "claude-haiku-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
         "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
         "claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
         *_FABLE_5_2_ADVISORS,

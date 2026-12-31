@@ -45,6 +45,28 @@ _THINKING_BLOCK_TYPES = ("thinking", "redacted_thinking")
 PREFIX_BOUND_THINKING_MODELS = (
     "claude-fable-5-1", "claude-mythos-5-1", "claude-fable-5-2", "claude-mythos-5-2",
     "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+    "claude-opus-5-6", "claude-sonnet-5-6",
+)
+
+# Models whose completed chapters are committed WITHOUT thinking blocks.
+#
+# Fable 5.2, Opus 5.6 and Sonnet 5.6 answer a failed prefix check with a 400 by
+# default, for every account. Stripping at compaction and at bind_system is not enough
+# for them, because this route changes a committed turn's prefix in ordinary
+# operation:
+#   - advisor/web_search are attached per chapter (require_signal), and the
+#     tool set is part of what the check compares;
+#   - chapters in one batch wave are each produced against the same frozen
+#     history, then replayed one behind another;
+#   - a continued chapter is stored without its intermediate turns.
+# (A Message Batches item gets a silent drop instead of the 400; a synchronous
+# call replaying the same ledger gets the 400.) Leaving out every thinking
+# block is allowed and needs no beta header. Thinking is still replayed intact
+# WITHIN a chapter -- pauses and continuations never read the ledger. Source:
+# platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+# (fetched 2026-12-24).
+REPLAY_WITHOUT_THINKING_MODELS = (
+    "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-6",
 )
 
 
@@ -168,13 +190,14 @@ class AnthropicConversationManager:
             # a summary is present, a compaction already happened, so any
             # thinking still sitting on the retained turns predates that fold
             # and would be rejected on replay. Strip once, here, rather than
-            # discovering it as a 400 mid-volume.
-            if str(self.state.get("summary") or "").strip():
+            # discovering it as a 400 mid-volume. A REPLAY_WITHOUT_THINKING_MODELS
+            # ledger written before that rule existed is healed the same way.
+            if str(self.state.get("summary") or "").strip() or self.model in REPLAY_WITHOUT_THINKING_MODELS:
                 healed = self._strip_thinking_from_turns()
                 if healed:
                     logger.info(
                         "[ANTHROPIC-CONVERSATION] stripped thinking from %d "
-                        "post-compaction message(s) on load (preserved-thinking check)",
+                        "replayed message(s) on load (preserved-thinking check)",
                         healed,
                     )
 
@@ -319,6 +342,8 @@ class AnthropicConversationManager:
             return
         if not assistant_message or not assistant_message.get("content"):
             raise ValueError("Anthropic conversation commit requires the raw assistant message content")
+        if self.model in REPLAY_WITHOUT_THINKING_MODELS:
+            assistant_message = _strip_thinking_blocks(assistant_message)
         self.turns.append(
             {
                 "chapter_id": chapter_id,

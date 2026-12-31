@@ -51,6 +51,7 @@ from src.utility.prep.block_prompts import (
     PREP_WAVES,
     _PRO_TASK_NOTE,
     block_contract_signature,
+    block_extra_note,
     build_multiturn_system_prompt,
     build_multiturn_task_suffix,
 )
@@ -200,10 +201,10 @@ def _accepted_blocks_text(
     return f"<accepted_blocks>\n{blocks}\n</accepted_blocks>"
 
 
-def _block_prompt(block_name: str, accepted_blocks: str) -> str:
-    task = build_multiturn_task_suffix(
-        block_name, extra_note=_PRO_TASK_NOTE if block_name == "name_map" else ""
-    )
+def _block_prompt(block_name: str, accepted_blocks: str, extra_note: str = "") -> str:
+    if block_name == "name_map":
+        extra_note = _PRO_TASK_NOTE
+    task = build_multiturn_task_suffix(block_name, extra_note=extra_note)
     return f"{accepted_blocks}\n\n{task}" if accepted_blocks else task
 
 
@@ -212,11 +213,12 @@ def build_prep_batch_requests(
     system_prompt: str,
     block_names: Iterable[str] = MULTITURN_BLOCK_ORDER,
     accepted_blocks: str = "",
+    extra_notes: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Build one native Responses Batch request per active prep block."""
     requests: List[Dict[str, Any]] = []
     for block_name in block_names:
-        prompt = _block_prompt(block_name, accepted_blocks)
+        prompt = _block_prompt(block_name, accepted_blocks, (extra_notes or {}).get(block_name, ""))
         body = client.build_request(
             prompt=prompt,
             system_instruction=system_prompt,
@@ -491,11 +493,12 @@ def _run_sync_blocks(
     max_attempts: int,
     accepted_blocks: str,
     signatures: Dict[str, str],
+    extra_notes: Dict[str, str],
 ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
     artifacts: Dict[str, Dict[str, Any]] = {}
     log: List[Dict[str, Any]] = []
     for block_name in block_names:
-        prompt = _block_prompt(block_name, accepted_blocks)
+        prompt = _block_prompt(block_name, accepted_blocks, extra_notes.get(block_name, ""))
         last_error: Optional[Exception] = None
         for attempt in range(1, max_attempts + 1):
             response = None
@@ -598,8 +601,11 @@ def run_openai_prep(
     for wave_number, wave_blocks in enumerate(PREP_WAVES, start=1):
         earlier = [name for wave in PREP_WAVES[: wave_number - 1] for name in wave]
         accepted_blocks = _accepted_blocks_text(artifacts, earlier)
+        name_map = node_to_element(artifacts["name_map"]) if "name_map" in artifacts else None
+        extra_notes = {name: block_extra_note(name, chapters, name_map) for name in wave_blocks}
         signatures = {
-            name: block_contract_signature(name, upstream=accepted_blocks) for name in wave_blocks
+            name: block_contract_signature(name, upstream=accepted_blocks, extra_note=extra_notes[name])
+            for name in wave_blocks
         }
         if resume:
             artifacts.update(_load_artifacts(work_dir, wave_blocks, signatures))
@@ -618,6 +624,7 @@ def run_openai_prep(
                 max_attempts=max_attempts,
                 accepted_blocks=accepted_blocks,
                 signatures=signatures,
+                extra_notes=extra_notes,
             )
             artifacts.update(sync_artifacts)
             cache_log.extend(sync_log)
@@ -678,7 +685,9 @@ def run_openai_prep(
                 break
             submitted = submit_batch(
                 client,
-                build_prep_batch_requests(client, system_prompt, remaining, accepted_blocks),
+                build_prep_batch_requests(
+                    client, system_prompt, remaining, accepted_blocks, extra_notes
+                ),
                 completion_window=str(batch_cfg.get("completion_window", "24h") or "24h"),
                 metadata={
                     "mtls_volume_id": volume_id,

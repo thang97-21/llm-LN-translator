@@ -91,11 +91,12 @@ def extract_opf_metadata(opf_path: Path) -> Dict[str, Any]:
             "dc":  "http://purl.org/dc/elements/1.1/",
         }
         tree = _etree.parse(str(opf_path))
-        meta_elem = (
-            tree.getroot().find("opf:metadata", ns)
-            or tree.getroot().find("{http://www.idpf.org/2007/opf}metadata")
-            or tree.getroot().find("metadata")
-        )
+        # Explicit None checks: lxml Elements are falsy when they have no
+        # children, so an `a or b` chain silently skips a valid-but-empty hit.
+        root = tree.getroot()
+        meta_elem = root.find("opf:metadata", ns)
+        if meta_elem is None:
+            meta_elem = root.find("metadata")
         if meta_elem is None:
             return result
 
@@ -120,25 +121,38 @@ def extract_opf_metadata(opf_path: Path) -> Dict[str, Any]:
         if dc_title:
             result["imprint_jp"] = extract_imprint(dc_title)
 
-        # dc:creator — first entry is author; look for role='aut'; check for illustrator role='ill'
-        creator_elems = _dc_all("creator")
-        for elem in creator_elems:
-            role = (
-                elem.get("{http://www.idpf.org/2007/opf}role", "")
-                or elem.get("opf:role", "")
-                or "aut"
-            ).lower()
+        # dc:creator roles. EPUB2 puts them on the element (opf:role / opf:file-as);
+        # EPUB3 puts them in <meta refines="#id" property="role|file-as">.
+        # Document order is NOT authoritative — Shueisha lists the illustrator
+        # first — so an explicit role always beats position.
+        refines: Dict[str, Dict[str, str]] = {}
+        for m in meta_elem.findall("opf:meta", ns) + meta_elem.findall("meta"):
+            target = (m.get("refines") or "").lstrip("#")
+            prop = (m.get("property") or "").strip()
+            if target and prop in ("role", "file-as") and m.text:
+                refines.setdefault(target, {}).setdefault(prop, m.text.strip())
+
+        opf_ns = "{http://www.idpf.org/2007/opf}"
+        creators = []  # (role or "", name, reading)
+        for elem in _dc_all("creator"):
             text = (elem.text or "").strip()
-            file_as = (
-                elem.get("{http://www.idpf.org/2007/opf}file-as", "")
-                or elem.get("opf:file-as", "")
-                or ""
-            ).strip()
-            if role in ("aut", "author", "") and not result["author_jp"]:
-                result["author_jp"] = text
-                result["author_jp_reading"] = file_as
-            elif role in ("ill", "illustrator") and result["illustrator_jp"] is None:
-                result["illustrator_jp"] = text
+            if not text:
+                continue
+            ref = refines.get(elem.get("id") or "", {})
+            role = (elem.get(f"{opf_ns}role") or ref.get("role") or "").strip().lower()
+            file_as = (elem.get(f"{opf_ns}file-as") or ref.get("file-as") or "").strip()
+            creators.append((role, text, file_as))
+
+        authors = [c for c in creators if c[0] in ("aut", "author")]
+        # Fallback only to role-less creators; never promote a known illustrator.
+        if not authors:
+            authors = [c for c in creators if not c[0]]
+        if authors:
+            result["author_jp"] = authors[0][1]
+            result["author_jp_reading"] = authors[0][2]
+        illustrators = [c for c in creators if c[0] in ("ill", "illustrator")]
+        if illustrators:
+            result["illustrator_jp"] = illustrators[0][1]
 
         # dc:publisher
         pub_elem = _dc("publisher")

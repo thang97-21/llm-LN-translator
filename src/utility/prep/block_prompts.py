@@ -31,12 +31,14 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, List, Optional, Tuple
+from xml.etree import ElementTree as ET
 
+from src.Deepseek.common import ateji
 from src.Deepseek.common.config import PIPELINE_ROOT, get_config_section
 
 # ══════════════════════════════════════════════════════════════════════════
-# Block ownership — must sum to the 10 fillable blocks in the barebone
+# Block ownership — must sum to the 11 fillable blocks in the barebone
 # context.xml (character_attribute_anchors is the one block no lightweight
 # client here ever touches; see prep_prompt_deepseek_en.xml OUTPUT_CONTRACT).
 # ══════════════════════════════════════════════════════════════════════════
@@ -50,6 +52,7 @@ FLASH_BLOCKS: Tuple[str, ...] = (
     "relationship_graph",
     "verbatim_anchors",
     "chapter_titles_en",
+    "ateji_ledger",
     "chapter_plan",
     "translation_brief",
 )
@@ -70,6 +73,7 @@ MULTITURN_BLOCK_ORDER: Tuple[str, ...] = (
     "relationship_graph",
     "verbatim_anchors",
     "chapter_titles_en",
+    "ateji_ledger",
     "chapter_plan",
     "translation_brief",
 )
@@ -160,20 +164,32 @@ _PRO_TASK_NOTE = (
 )
 
 
-def block_contract_signature(block_name: str, *, upstream: str = "") -> str:
+def block_extra_note(
+    block_name: str, chapters: List[Tuple[str, str]], name_map: Optional[ET.Element] = None
+) -> str:
+    """What one block's task says beyond its schema. For ateji_ledger that is the
+    list a script found in the source, so prep sorts it instead of searching."""
+    if block_name == "name_map":
+        return _PRO_TASK_NOTE
+    if block_name == ateji.BLOCK:
+        return ateji.candidate_note(chapters, name_map)
+    return ""
+
+
+def block_contract_signature(block_name: str, *, upstream: str = "", extra_note: str = "") -> str:
     """Fingerprint of the instructions a finished block was written under.
 
     Stored beside each saved block so a resumed run can tell whether the prep
     prompt changed since. Covers the shared rules (role, policy, quality bar)
     and this block's own schema; ``upstream`` adds any accepted blocks that
-    were sent with the request.
+    were sent with the request, and ``extra_note`` what block_extra_note() gave.
     """
     parts = (
         _section("ROLE"),
         _section("LOCALIZATION_POLICY"),
         _section("QUALITY_BAR"),
         block_schema_text(block_name),
-        _PRO_TASK_NOTE if block_name == "name_map" else "",
+        _PRO_TASK_NOTE if block_name == "name_map" else extra_note,
         upstream,
     )
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
@@ -300,7 +316,9 @@ def build_multiturn_system_prompt(
         "character of the response is `{`. Shape:\n"
         '  {"tag": "BLOCK_NAME", "attrs": {...}, "text": "...", "children": [...]}\n'
         "`attrs`, `text`, and `children` are optional; each child uses this exact node shape. "
-        "The JSON tree is the XML element. If the source cannot support a confident answer, "
+        "The JSON tree is the XML element: words that the schema shows inside an element go in that "
+        "node's own `text`. Use only the attributes and child elements that the schema names; never "
+        "add a `note` attribute or a `text` child, because nothing reads them. If the source cannot support a confident answer, "
         'return pending shape: {"tag": "BLOCK_NAME", "attrs": {"status": "pending"}, '
         '"children": [{"tag": "pending", "text": "reason"}]}. Never invent.\n'
         "</MULTITURN_PREP_CONTRACT>"
@@ -347,5 +365,5 @@ def build_flash_common_prefix(shared_prefix: str, injected_roster_xml: str) -> s
     return f"{shared_prefix}\n\n<injected_character_roster>\n{injected_roster_xml}\n</injected_character_roster>"
 
 
-def build_flash_user_message(common_prefix: str, block_name: str) -> str:
-    return f"{common_prefix}\n\n{build_task_suffix((block_name,))}"
+def build_flash_user_message(common_prefix: str, block_name: str, extra_note: str = "") -> str:
+    return f"{common_prefix}\n\n{build_task_suffix((block_name,), extra_note=extra_note)}"

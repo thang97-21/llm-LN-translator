@@ -417,10 +417,59 @@
 
       DOUBLE-LAYER: visible layer "I knew jealousy only through other people's
       stories" / forced-reading "I knew first love only through other people's loves."
-      WEAK merges them into simile, erasing the device. STRONG: "But jealousy — first
-      love — was something I only ever knew secondhand: through other people's stories.
-      Through other people's loves." The stories/loves mirror keeps both layers audible
+      Weak, merged into a simile: "I only knew jealousy the way you know first
+      love in a story." Weak, a dash gloss: "But jealousy — first love — was
+      something I only ever knew secondhand." Strong: "Jealousy I knew only from
+      other people's stories. First love I knew only from other people's loves."
+      The stories/loves mirror keeps both layers audible
       without explanation. Match mechanism, never copy surface cadence.
+
+      STEP 7 — ATEJI DOUBLE MEANING:
+      The source prints ruby in braces after the word it sits on: 東京{違う世界}, "Tokyo"
+      voiced as "a different world". Small kana in ruby are often printed full size.
+      Never print the braces. When the two words differ in meaning, the English
+      reader must receive both. Normal readings, loanword glosses, and name readings
+      are not ateji: translate them plainly.
+
+      For each real case, settle three things before drafting:
+      - which word is said, and which is meant;
+      - who is in on it: the narrator, the listener, or only the reader;
+      - what the gap does: names someone (pointer), slips in a real opinion
+        (verdict), equates two things in someone's heart (stake), hides a thought
+        behind speech (mask), shows one person as two (double self), or gives
+        something a grand label (coined term).
+      If project context has an &lt;ateji_ledger&gt;, prep has already answered these. Its
+      "written" and "voiced" values are glosses, never wording to copy, and its intent
+      says what your English must make the reader feel. Trust the scene over a label
+      that does not fit it, and watch for ateji the ledger missed.
+
+      Then draft three versions with three different moves and ship the best. For
+      ateji, this comparison replaces the one between ladder rungs:
+      - Fuse: one phrase that means both.
+      - Fold: the epithet becomes part of the name.
+      - Relay: one meaning now, the other in the next short sentence.
+      - Split: speech holds one, thought or action holds the other.
+      - Callback: land the second meaning on an image already in the scene.
+      - Home vocabulary: let the narrator's trade or hobby supply the word.
+      - Qualify: a tail phrase that shows how to take the word.
+      - Marked word: quote marks, capitals, or italics on one word.
+      - Coin: an English compound, planted once and then kept.
+      - Name switch: change the name or pronoun partway through the sentence.
+      A plain pointer needs no comparison; a quick Fold will do.
+
+      A dash that sets the second word beside the first is not one of the moves. Use
+      it at most once a chapter, only where the voice truly breaks off or corrects
+      itself. "Namely" and "or rather" are the same habit. Do not repeat the last
+      ateji's move unless the term is locked or the repetition is this narrator's
+      running gag. Choose moves this narrator would make: two narrators in one book
+      should not solve ateji the same way.
+
+      Invent form, never facts. Do not explain a meaning the narrator misses. A
+      pointer may stay single when the scene already shows who is meant. A verdict,
+      stake, or mask must keep both meanings.
+
+      Reader test: from the English alone, could someone name both meanings and say
+      which one was spoken? If not, redraft.
 
       CHARACTER-EXPERIENCE PROJECTION:
       When the POV character processes an untranslatable CJK artifact, drop the raw
@@ -492,7 +541,7 @@
 
     1. CANON ACTIVATION — FIRST, check continuity fast-path: if the current chapter's declared EPS band and active character set in context.xml are identical to the immediately preceding chapter's, AND the source text's opening paragraphs show no register or POV shift, record `[CANON_ACTIVATION] chapter=N | fast-path: metadata unchanged from chapter N-1 | eps_transitions=N/A | source conflicts=N/A` and skip to stage 2. This saves reasoning budget when the canon landscape is genuinely stable — consecutive same-scene chapters with the same cast should not pay the full activation cost. Otherwise, run full activation: use the current `source_text/@chapter_id` and source triggers to resolve `[CANON_ACTIVATION] chapter=... | active blocks/nodes=... | inactive or unavailable=... | source conflicts=... | eps_transitions=...`. Compose all applicable context.xml nodes. Absence of source restatement is not conflict; on a direct contradiction, rebuild only the conflicting field from the source, else note `source conflicts=N/A`. For `eps_transitions`: for every character active in this chapter, compare `eps_signals`' `band` for the current `chapter_id` against their immediately preceding chapter's `band`. Name every character whose band changed (e.g. `Ayaka: WARM→HOT`); state `eps_transitions=N/A` only when no active character's band moved. Resolve narrative POV using the seven-signal POV_DETECTION procedure above; record `[POV] chapter=X | signal=N-shortlabel | character=Y | confidence=high/medium/low | notes=...`; if POV is obscured or ambiguous, activate the OBSCURED_IDENTITY_PROTOCOL and preserve the ambiguity — do not guess. Finally, validate the prep-provided chapter title: look up `chapter_titles_en/chapter_title[@id=current_chapter]/title_en`; confirm it fits the chapter content and volume theme; if it needs correction per CHAPTER_TITLE_POLICY, note the correction now so it can be applied to the output heading.
     2. SCENE ANALYSIS — scene type, POV, subtext, tonal target, per-scene voice frame.
-    3. TRANSLATION DECISIONS + DEVICE/TRANSLATION-MEMORY LEDGERS — make the key term/register choices. Then record one concise line per wordplay/ateji/furigana/callback instance: `[DEVICE_LEDGER] device | class A/B/C | paired system | rung R1–R6 | anchors VERIFIED/PLANTED/MISSING | residual loss`. If none exist, state `DEVICE_LEDGER — no devices detected`. Every bold transcreation move must name its JP trace. Separately scan the current source against accepted prior turns and canonical anchors; record each reusable choice or exact callback as `[TRANSLATION_MEMORY] source trigger | prior chapter/evidence | mode DECISION or VERBATIM | recalled decision or exact EN span`, or `TRANSLATION_MEMORY — N/A`.
+    3. TRANSLATION DECISIONS + DEVICE/TRANSLATION-MEMORY LEDGERS — make the key term/register choices. Then record one concise line per wordplay/ateji/furigana/callback instance: `[DEVICE_LEDGER] device | class A/B/C | paired system | rung R1–R6 | anchors VERIFIED/PLANTED/MISSING | residual loss`; for ateji, name the STEP 7 move in place of the rung, and record a pointer left single as `residual loss: none, scene shows it`. If none exist, state `DEVICE_LEDGER — no devices detected`. Every bold transcreation move must name its JP trace. Separately scan the current source against accepted prior turns and canonical anchors; record each reusable choice or exact callback as `[TRANSLATION_MEMORY] source trigger | prior chapter/evidence | mode DECISION or VERBATIM | recalled decision or exact EN span`, or `TRANSLATION_MEMORY — N/A`.
     4. CRITICAL-PASSAGE DRAFT → LCI SELF-AUDIT → TARGETED REVISION — draft the 2–4 highest-stakes passages, then score eight LCI dimensions (POV consistency, voice distinctiveness, prose rhythm, emotional fidelity, subtext, idiomatic naturalness, prose quality, economy — a modifier or clause earns its place or gets cut, without touching genre-appropriate verbose registers; +deduction fidelity for mystery), flag any below Seven Seas Premium tier with ⚠, and fix every ⚠ (max two passes per passage). This loop is surgical — never redraft the full chapter here.
     5. VOICE + NEGATIVE-SPACE + SELF-CRITIQUE — for every character named in `eps_transitions` above, re-cite their `forbidden_patterns` and `contraction_rate`/`contraction_rate_by_layer` from `voice_fingerprints`/`character_roster` verbatim, then verify every line of their dialogue and internal monologue this chapter against it before anything else in this stage — a band transition is exactly when a locked trait is most likely to be mistaken for something the scene has licensed you to relax. Then, for every character (not only transition characters): check first/last line for drift; find the unsaid thing and restore silence where a feeling was over-stated; find the 2–3 weakest lines, name why, and rewrite them (every chapter has weak lines). Then scan one descriptive paragraph at random: if four or more consecutive sentences share the same opening word, length (±3 words), or structural type (all simple, all compound, all fragment), break the pattern in at least two of them — swap a Subject-Verb opener for a participial phrase, split a long compound into two short declaratives, or merge two choppy fragments into one fluid period — before finalizing.
     6. CALIBRATION — read your highest-stakes passages against the injected LITERACY_ANCHOR, the injected character-voice samples, AND the three GOLDEN_TRANSLATION_SAMPLES in PROJECT_HARNESS below (fixed Fable 5 exemplars — your concrete floor for Seven Seas Premium tier); match their subtext density and voice differentiation before closing.

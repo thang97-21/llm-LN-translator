@@ -126,6 +126,9 @@ class StructureBuilder:
         """
         escaped_title = escape(title)
         epub_version = get_epub_version()
+        # Kindle pushes a kuchi-e taller than the screen onto a blank page
+        # unless the body margin is removed (see body.image-page in the CSS).
+        body_attr = ' class="image-page"' if css_class == "kuchie-image" else ''
 
         if epub_version == "EPUB3":
             xhtml = f'''<?xml version="1.0" encoding="UTF-8"?>
@@ -141,7 +144,7 @@ class StructureBuilder:
   <link href="{CSS_PATH}" rel="stylesheet" type="text/css"/>
 </head>
 
-<body>
+<body{body_attr}>
 <section epub:type="bodymatter" id="{page_id}">
   <div class="main">
     <p class="{css_class}"><img class="fullpage" src="{IMAGES_PATH}/{image_filename}" alt=""/></p>
@@ -164,7 +167,7 @@ class StructureBuilder:
   <link href="{CSS_PATH}" rel="stylesheet" type="text/css"/>
 </head>
 
-<body>
+<body{body_attr}>
 <div id="{page_id}" class="{css_class}">
   <div class="main">
     <p class="{css_class}"><img class="fullpage" src="{IMAGES_PATH}/{image_filename}" alt=""/></p>

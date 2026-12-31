@@ -456,7 +456,7 @@ class ImageExtractor:
                 filename_mapping[original_filename] = original_filename
             print(f"[OK] Copied {len(catalog['illustrations'])} illustrations")
             output_paths["illustrations"] = illust_dir
-        else:
+        elif copy_illustrations:
             print(f"[WARNING] No illustrations detected. Check if image filenames match expected patterns.")
 
         # Report any mismatches

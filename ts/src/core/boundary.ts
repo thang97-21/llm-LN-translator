@@ -27,6 +27,7 @@ const manifestMetadataSchema = z.looseObject({
   title_en: z.string().optional(),
   series_jp: z.string().optional(),
   series_en: z.string().optional(),
+  series: z.string().optional(),
   author_jp: z.string().optional(),
   author_en: z.string().optional(),
   publisher: z.string().optional(),
@@ -50,9 +51,19 @@ const manifestPhaseSchema = z.looseObject({
   status: z.string().optional(),
 });
 
+const manifestPrepPhaseSchema = z.looseObject({
+  status: z.string().optional(),
+  bible_loaded: z.boolean().optional(),
+  bible_id: z.string().optional(),
+  bible_hash: z.string().optional(),
+  bible_title_en: z.string().optional(),
+  bible_label: z.string().optional(),
+  bible_created: z.boolean().optional(),
+});
+
 const manifestPipelineStateSchema = z.looseObject({
   librarian: manifestPhaseSchema.optional(),
-  prep: manifestPhaseSchema.optional(),
+  prep: manifestPrepPhaseSchema.optional(),
   translator: manifestPhaseSchema.optional(),
   builder: manifestPhaseSchema.optional(),
 });

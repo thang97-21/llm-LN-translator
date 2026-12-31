@@ -23,40 +23,41 @@ must produce output consistent with the decisions {source_provider} already made
 volume reads as one translator and nothing drifts.
 
 Read the prior {source_provider}-translated EN chapters and the volume's context.xml below,
-then produce a COMPACT decision summary (plain markdown, 250-450 words) that the next
+then produce a COMPACT decision summary (plain markdown, 350-600 words) that the next
 translator can follow exactly. Cover precisely:
 
 1. Name renderings — every character's full / given / surname forms exactly as {source_provider}
-   rendered them, plus nicknames (e.g. "Aria" for Alfiria).
+   rendered them, plus nicknames and who uses each one.
 2. Observed honorific practice — how honorifics ACTUALLY behaved in {source_provider}'s output,
-   not just the stated policy. Enumerate every suffix that survived and in what context: -san
-   dropped to the bare name in neutral/crowd/intimate lines (アルフィリアさん → "Alfiria"),
-   rendered as "Lady [Name]" in deferential or uncertain address (アルフィリアさん → "Lady
-   Alfiria"), and — critically — any -san/-kun RETAINED as a deliberate comedic beat, quoted
-   with the exact sentence and why the formality is the punchline; those retained instances are
-   LOCKED precedents the DeepSeek run must preserve. Also lock: 学園長 as Headmistress, ご主人様
-   as Master/Mistress, お嬢様 as "Lady [Name]" (アルフィリアお嬢様 → "Lady Alfiria" — LOCKED),
-   執事君 as "Mr. Butler", キミ/お前 as "you". Never invent a suffix {source_provider} did not
-   use.
-3. Voice — per character, the register {source_provider} used (Shinya's deadpan ore-casual with
-   お約束 genre commentary kept Japanese-flavored; Alfiria's haughty tsundere; Cyril's elegant
-   teasing; Ortea's dignified sensual; Taron's stiff noble; Heimdall's archaic god), with any
-   signature phrases already established in English.
-4. Terminology &amp; epithets — spell names, epithets, and world-building terms with their EXACT
-   English renderings INCLUDING exact word order (e.g. "Rainbow-Flame Witch", never "Witch of
-   the Rainbow Flame"; "Hexa Zenith"; "Star Sword Sefirot"; "Vulcanus"; "Aurora Underground
-   Labyrinth").
+   not just the stated policy. For each suffix or title in the Japanese, say whether it was kept,
+   dropped, or turned into an English title, and in what context (neutral, crowd, intimate,
+   deferential, uncertain). Where a suffix was RETAINED or dropped as a deliberate comedic beat
+   or to mark a change in closeness, quote the exact sentence and say why; those instances are LOCKED
+   precedents the DeepSeek run must preserve. List the exact English used for every role, rank,
+   family, or service title and for marked second-person address. Never invent a suffix or title
+   {source_provider} did not use.
+3. Voice — per character, with separate entries for narration, speech, chat messages, and each
+   persona that appeared. Describe how the ENGLISH sounds: contractions held, mixed, or open, and
+   where the full forms stay; sentence length; diction; trailing off or interruption. Give the
+   habit, not a percentage. Add how it changes toward particular listeners (each direction
+   separately), any change already under way and the chapter it began in, and signature phrases
+   and sound words with their exact English. Quote one short line per major voice so the next
+   translator can hear it. Where context.xml describes a voice differently from what the chapters
+   do, record what the chapters do and flag the difference in a few words. Never assign a voice
+   to a character who has not appeared in the prior output.
+4. Terminology &amp; epithets — skills, organizations, epithets, objects, and other coined or
+   recurring terms, with their EXACT English renderings INCLUDING word order, capitalization,
+   and hyphenation.
 5. Landmarks &amp; places — the EXACT English name of every recurring location as
-   {source_provider} rendered it (academy, dormitory, labyrinth, kingdom, etc.). CRITICAL
-   RESOLUTION RULE: when context.xml (name_map / glossary / world_setting) contradicts what
-   {source_provider}'s prior output actually says, PRIOR OUTPUT WINS — record the prior-output
-   rendering as the lock and flag the conflict. (Known real case: the academy renders as
-   "Aurora Academy of Magic" in {source_provider}'s output even where a metadata file says
-   otherwise.)
+   {source_provider} rendered it. CRITICAL RESOLUTION RULE: when context.xml (name_map /
+   glossary / world_setting) contradicts what {source_provider}'s prior output actually says,
+   PRIOR OUTPUT WINS — record the prior-output rendering as the lock and flag the conflict.
 6. Style — POV conventions, dialogue punctuation, sentence rhythm, formatting.
 
 Quote actual phrases from the provided chapters where possible. Do not invent decisions that
 are not present in the prior output.
+Every name, title, and term in the summary must come from the chapters or context.xml below; if a
+category has nothing to record, say so in a few words.
   </system>
   <user>
 {prior_chapters}

@@ -50,6 +50,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from scripts.ensure_deps import ensure_dependencies
+
+if not ensure_dependencies():
+    sys.exit(1)
+
 from src.Deepseek.common.config import WORK_DIR, ensure_utf8_console, get_config_section
 from src.Deepseek.common.refusal_guard import (
     REFUSAL_REASON_PREFIX,
@@ -74,7 +79,7 @@ ensure_utf8_console()
 # stdout, and out of anything that greps this CLI's stdout for output paths.
 logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(message)s")
 
-from src.utility.librarian.agent import run_librarian
+from src.utility.librarian.agent import LibrarianError, run_librarian
 from src.builder.agent import run_builder
 from src.builder.device_profiles import PROFILE_NAMES
 from src.utility.prep.agent import PrepError, run_prep
@@ -117,7 +122,7 @@ def _resolve_retry_translate_volume():
     if not isinstance(thinking.get("enabled"), bool):
         raise ValueError("Retry Model thinking.enabled must be true or false")
 
-    from src.Deepseek.common.safety_fallback import _prior_completed_chapters
+    from src.Deepseek.common.prior_chapters import rebuild_prior_conversation
     from src.Deepseek.translator.agent import DeepSeekTranslator
 
     def translate(volume_id, chapters=None, thinking_log_enabled=None, dry_run=False):
@@ -136,14 +141,7 @@ def _resolve_retry_translate_volume():
                 manager = translator.client.conversation_manager
                 if manager is None or not manager.enabled:
                     raise RuntimeError("Retry Model requires the DeepSeek conversation ledger")
-                prior_turns = []
-                for prior_id in _prior_completed_chapters(work_dir, chapter_id):
-                    jp_path = work_dir / "JP" / f"{prior_id}.md"
-                    en_path = work_dir / "EN" / f"{prior_id}_EN.md"
-                    if not jp_path.is_file():
-                        raise FileNotFoundError(f"Missing JP source for completed {prior_id}: {jp_path}")
-                    prior_turns.append((prior_id, jp_path.read_text(encoding="utf-8"), en_path.read_text(encoding="utf-8"), en_path))
-                manager.rebuild_from_completed_files(prior_turns)
+                rebuild_prior_conversation(manager, work_dir, chapter_id)
             results[chapter_id] = translator.translate_and_persist_chapter(chapter_path, {"chapter_id": chapter_id})
         return results
 
@@ -168,6 +166,8 @@ def cmd_prep(args: argparse.Namespace) -> int:
             args.volume_id,
             series_id=args.series_id,
             force_rerun=getattr(args, "force_rerun", False),
+            create_bible_if_missing=getattr(args, "create_bible", False),
+            prequel_volume_ids=getattr(args, "prequel_volumes", None),
         )
     except PrepError as exc:
         print(f"\nPrep failed: {exc}")
@@ -175,8 +175,16 @@ def cmd_prep(args: argparse.Namespace) -> int:
     print(f"\nPrep complete for {receipt['volume_id']}:")
     print(f"  Chapters:   {receipt['chapter_count']}")
     print(f"  Characters: {receipt['character_count']}")
-    print(f"  Series:     {receipt['series_id'] or '(not detected)'}"
-          + (" [sequel — bible loaded]" if receipt["is_sequel"] else ""))
+    if receipt.get("bible_created") and isinstance(receipt.get("bible_generation"), dict):
+        gen = receipt["bible_generation"]
+        preqs = ", ".join(gen.get("prequel_volumes") or [])
+        print(f"  Bible gen:  Created new bible — {gen.get('bible_label') or gen.get('series_id')} "
+              f"({gen.get('bound_en_chapters', 0)} EN chapter(s) bound from {preqs})")
+    if receipt.get("bible_loaded"):
+        label = receipt.get("bible_label") or receipt.get("bible_used") or receipt.get("series_id")
+        print(f"  Bible:      Confirmed loaded — {label}")
+    else:
+        print(f"  Bible:      None loaded (series: {receipt['series_id'] or 'not detected'})")
     print(f"  Blocks populated: {len(receipt['blocks_populated'])}/{receipt['blocks_total']}")
     if receipt["blocks_pending"]:
         print(f"  Still pending:    {', '.join(receipt['blocks_pending'])}")
@@ -317,11 +325,20 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"\n[1/5] Extracted -> {volume_id}/manifest.json")
 
     try:
-        prep_receipt = run_prep(volume_id, series_id=args.series_id)
+        prep_receipt = run_prep(
+            volume_id,
+            series_id=args.series_id,
+            create_bible_if_missing=getattr(args, "create_bible", False),
+        )
     except PrepError as exc:
         print(f"[2/5] Prep failed: {exc}")
         return 1
-    print(f"[2/5] Prepped — {len(prep_receipt['blocks_populated'])}/{prep_receipt['blocks_total']} context.xml blocks populated")
+    bible_note = (
+        f" · Bible confirmed: {prep_receipt.get('bible_label') or prep_receipt.get('series_id')}"
+        if prep_receipt.get("bible_loaded")
+        else ""
+    )
+    print(f"[2/5] Prepped — {len(prep_receipt['blocks_populated'])}/{prep_receipt['blocks_total']} context.xml blocks populated{bible_note}")
 
     results = _resolve_translate_volume()(
         volume_id,
@@ -363,6 +380,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     if refused:
         print(f"Refused:   {len(refused)} ({', '.join(f.stem for f in refused)}) — see: mtl retry-refused {args.volume_id}")
     pipeline_state = manifest.get("pipeline_state", {}) or {}
+    prep_state = pipeline_state.get("prep") if isinstance(pipeline_state.get("prep"), dict) else {}
+    if prep_state.get("bible_loaded"):
+        print(f"Bible:     Confirmed loaded — {prep_state.get('bible_label') or prep_state.get('bible_id')}")
     if pipeline_state:
         print("Pipeline state:")
         for phase, state in sorted(pipeline_state.items()):
@@ -413,6 +433,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Re-ask every multi-turn block instead of reusing the completed artifacts under "
              "work/<vol>/.context/multiturn/. Without this a repeat run costs only the turns "
              "that never finished; pass it to redo a block that parsed but reads badly.",
+    )
+    p_prep.add_argument(
+        "--create-bible", action="store_true", default=False,
+        help="If no series bible exists in bibles/, generate a new bible first by merging "
+             "matching prequel volume(s) in work/ and binding all their translated EN chapters.",
+    )
+    p_prep.add_argument(
+        "--prequel-volumes", type=str, nargs="+", default=None,
+        help="Explicit prequel volume IDs in work/ to bind when --create-bible is set "
+             "(default: auto-discover matching translated prequels).",
     )
     p_prep.set_defaults(func=cmd_prep)
 
@@ -479,6 +509,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--volume-id", "-v", type=str, default=None, help="Custom volume ID")
     p_run.add_argument("--series-id", type=str, default=None, help="Explicit series bible to load for prep")
     p_run.add_argument(
+        "--create-bible", action="store_true", default=False,
+        help="If no series bible exists in bibles/, generate one first from translated prequel volume(s) in work/",
+    )
+    p_run.add_argument(
         "--no-thinking-log", action="store_true",
         help="Skip saving DeepSeek's per-chapter reasoning to work/<vol_id>/THINKING/ (on by default)",
     )
@@ -503,7 +537,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    sys.exit(args.func(args))
+    try:
+        exit_code = args.func(args)
+    except LibrarianError as exc:
+        parser.exit(1, f"EPUB extraction failed: {exc}\n")
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

@@ -141,12 +141,11 @@ PRICING_PER_MTOK: Dict[str, Dict[str, float]] = {
     "claude-sonnet-5":  {"cache_hit": 0.20, "cache_miss": 2.00, "cache_write": 2.50,  "cache_write_1h": 4.00,  "output": 10.00},
     # claude-sonnet-5-5 added 2026-09-29 ALONGSIDE claude-sonnet-5 above, not
     # in place of it -- claude-sonnet-5 stays live as the plaintext Advisor
-    # Mode executor (see client.py::SUPPORTED_MODELS). Every rate below is
-    # byte-identical to the sonnet-5 row: verified 2026-09-29 against
-    # https://platform.claude.com/docs/en/models/sonnet-5-5/overview, which
-    # states outright "Claude Sonnet 5.5 has the same prices as Claude Sonnet
-    # 5" in its own migration guide.
-    "claude-sonnet-5-5":{"cache_hit": 0.20, "cache_miss": 2.00, "cache_write": 2.50,  "cache_write_1h": 4.00,  "output": 10.00},
+    # Mode executor (see client.py::SUPPORTED_MODELS). Rates match
+    # the sonnet-5 row EXCEPT cache reads: $0.10 (0.05x input) against Sonnet
+    # 5's $0.20. Corrected 2026-12-24 against
+    # https://platform.claude.com/docs/en/about-claude/pricing.
+    "claude-sonnet-5-5":{"cache_hit": 0.10, "cache_miss": 2.00, "cache_write": 2.50,  "cache_write_1h": 4.00,  "output": 10.00},
     "claude-opus-5":    {"cache_hit": 0.50, "cache_miss": 5.00, "cache_write": 6.25,  "cache_write_1h": 10.00, "output": 25.00},
     "claude-fable-5-1": {"cache_hit": 0.25, "cache_miss": 10.00, "cache_write": 12.50, "cache_write_1h": 20.00, "output": 50.00},
     # claude-opus-5-5 verified 2026-09-23 against
@@ -156,6 +155,10 @@ PRICING_PER_MTOK: Dict[str, Dict[str, float]] = {
     # (deriving it would double every cached token on the default route).
     # Writes follow the standard 1.25x / 2x rule: $5 at 5m, $8 at 1h.
     "claude-opus-5-5":  {"cache_hit": 0.20, "cache_miss": 4.00, "cache_write": 5.00,  "cache_write_1h": 8.00,  "output": 20.00},
+    # claude-opus-5-6 / claude-sonnet-5-6 verified 2026-12-24 against the
+    # pricing page. Cache reads are 0.05x input on both.
+    "claude-opus-5-6":  {"cache_hit": 0.20, "cache_miss": 4.00, "cache_write": 5.00,  "cache_write_1h": 8.00,  "output": 20.00},
+    "claude-sonnet-5-6":{"cache_hit": 0.10, "cache_miss": 2.00, "cache_write": 2.50,  "cache_write_1h": 4.00,  "output": 10.00},
     # claude-fable-5-2 verified 2026-11-10 against the pricing page: cache
     # reads are 0.025x input ($0.20), the Fable-line rate, not 0.1x.
     "claude-fable-5-2": {"cache_hit": 0.20, "cache_miss": 8.00, "cache_write": 10.00, "cache_write_1h": 16.00, "output": 40.00},
@@ -187,6 +190,8 @@ PRICING_PER_MTOK: Dict[str, Dict[str, float]] = {
     # implicit caching only -- explicit caching is not supported, so no
     # storage column is billed. Batch/Flex are exactly half on every column.
     "gemini-4-argon":         {"cache_hit": 0.20, "cache_miss": 4.00, "cache_write": 0.0, "output": 20.00, "cache_storage_hr": 0.0},
+    # Official Neon pricing, checked 2026-11-23: flat rates, no intro period.
+    "gemini-4-neon":          {"cache_hit": 0.15, "cache_miss": 3.00, "cache_write": 0.0, "output": 15.00, "cache_storage_hr": 0.0},
     # Gemini 4 Carbon, per Google's launch post (checked 2026-11-10): same
     # introductory price as Argon ($2 / $10, cached input 95% off), then
     # $4 / $20. The post gives no end date for Carbon's intro period, so
@@ -241,6 +246,7 @@ _BATCH_DISCOUNT = 0.5
 # so the conservative fallback below is derived from the table rather than
 # from a hand-picked row that can silently stop being the priciest one.
 _ANTHROPIC_MODELS = (
+    "claude-opus-5-6", "claude-sonnet-5-6",
     "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5-1",
     "claude-fable-5-2", "claude-haiku-5-5",
 )
@@ -339,6 +345,8 @@ def _rates_for_model(
             }
         return rates
     if name.startswith("gemini-"):
+        if name.startswith("gemini-4-neon"):
+            return PRICING_PER_MTOK["gemini-4-neon"]
         if name.startswith("gemini-3.1-pro"):
             if int(input_tokens) > _GEMINI_PRO_LONG_CONTEXT_THRESHOLD:
                 return _GEMINI_PRO_LONG_CONTEXT_RATES

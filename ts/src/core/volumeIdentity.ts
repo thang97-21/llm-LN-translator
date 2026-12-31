@@ -128,7 +128,7 @@ function manifestIdentity(metadata: Record<string, unknown> | undefined, metadat
     authorEn: firstString(metadataEn, 'author', 'author_en') || firstString(metadata, 'author_en'),
     authorNative: firstString(metadata, 'author_jp', 'author'),
     publisher: firstString(metadataEn, 'publisher') || firstString(metadata, 'publisher', 'publisher_jp'),
-    series: firstString(metadataEn, 'series') || firstString(metadata, 'series_en', 'series_jp'),
+    series: firstString(metadataEn, 'series') || firstString(metadata, 'series_en', 'series', 'series_jp'),
   };
 }
 

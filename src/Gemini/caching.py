@@ -131,20 +131,34 @@ class GeminiContextCache:
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
-    def create(self, system_instruction: str, contents: List[Dict[str, Any]], *, wave: int, prefix_tokens: int) -> str:
+    def create(
+        self,
+        system_instruction: str,
+        contents: List[Dict[str, Any]],
+        *,
+        wave: int,
+        prefix_tokens: int,
+        google_search: bool = False,
+    ) -> str:
         from google.genai import types
 
+        fp_payload: List[Any] = [self.model, system_instruction, contents]
+        if google_search:
+            fp_payload.append({"google_search": True})
         fingerprint = hashlib.sha256(
-            json.dumps([self.model, system_instruction, contents], ensure_ascii=False).encode("utf-8")
+            json.dumps(fp_payload, ensure_ascii=False).encode("utf-8")
         ).hexdigest()
+        cache_kwargs: Dict[str, Any] = {
+            "display_name": f"mtls-{self.volume_id}-wave{wave}"[:128],
+            "system_instruction": system_instruction,
+            "contents": contents or None,
+            "ttl": f"{self.initial_ttl_seconds}s",
+        }
+        if google_search:
+            cache_kwargs["tools"] = [{"google_search": {}}]
         cache = self.client.caches.create(
             model=self.model,
-            config=types.CreateCachedContentConfig(
-                display_name=f"mtls-{self.volume_id}-wave{wave}"[:128],
-                system_instruction=system_instruction,
-                contents=contents or None,
-                ttl=f"{self.initial_ttl_seconds}s",
-            ),
+            config=types.CreateCachedContentConfig(**cache_kwargs),
         )
         name = str(getattr(cache, "name", "") or "")
         self.state["caches"].append(

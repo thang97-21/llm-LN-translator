@@ -16,6 +16,30 @@ export const asChapterRef = (value: string): ChapterRef => value as ChapterRef;
 
 export type PhaseStatus = { key: string; label: string; status: PhaseStatusValue };
 
+export type VolumeBibleStatus = {
+  confirmedLoaded: boolean;
+  bibleId: string;
+  bibleHash: string;
+  titleEn: string;
+  label: string;
+  createdDuringPrep?: boolean;
+};
+
+export type PrequelCandidate = {
+  volumeId: VolumeId;
+  title: string;
+  volumeNumber: number | null;
+  enChapterCount: number;
+  jpChapterCount: number;
+};
+
+export type PrepBiblePreflight = {
+  matchedBible: VolumeBibleStatus | null;
+  prequels: readonly PrequelCandidate[];
+  totalPrequelEnChapters: number;
+  previewNewBibleLabel: string | null;
+};
+
 export type VolumeSummary = {
   id: VolumeId;
   title: string;
@@ -27,6 +51,7 @@ export type VolumeSummary = {
   chapterCount: number;
   translatedCount: number;
   phases: PhaseStatus[];
+  bible: VolumeBibleStatus | null;
   // Present when manifest.json is missing entirely OR failed boundary
   // validation — either way the entry is degraded (zeros everywhere) and
   // this carries the reason (missing-file notice, or the parse failure).

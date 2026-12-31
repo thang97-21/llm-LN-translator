@@ -111,6 +111,18 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     standardRates: { input: 0.2, cacheRead: 0.02, cacheWrite: 0.25, output: 1.2 },
     note: 'For requests over 272K input tokens: input/cache/write 2×; output 1.5×.',
   },
+  // Mirrors token_telemetry.py's claude-opus-5-6 / claude-sonnet-5-6 rows,
+  // verified 2026-12-24 against platform.claude.com/docs/en/about-claude/pricing.
+  'claude-opus-5-6': {
+    providerLabel: 'Anthropic', displayName: 'Claude Opus 5.6', source: 'https://platform.claude.com/docs/en/models/opus-5-6/overview', sourceLabel: 'Anthropic Opus 5.6 model page',
+    standardRates: { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 },
+    note: 'Same prices as Claude Opus 5.5. Cache read is 5% of input; cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $8/MTok.',
+  },
+  'claude-sonnet-5-6': {
+    providerLabel: 'Anthropic', displayName: 'Claude Sonnet 5.6', source: 'https://platform.claude.com/docs/en/models/sonnet-5-6/overview', sourceLabel: 'Anthropic Sonnet 5.6 model page',
+    standardRates: { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
+    note: 'Cache read is 5% of input; cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $4/MTok.',
+  },
   'claude-opus-5-5': {
     providerLabel: 'Anthropic', displayName: 'Claude Opus 5.5', source: 'https://platform.claude.com/docs/en/models/opus-5-5/overview', sourceLabel: 'Anthropic Opus 5.5 model page',
     standardRates: { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 },
@@ -124,12 +136,12 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     standardRates: { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 },
     note: 'Cache read is 10% of input; cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $4/MTok.',
   },
-  // Mirrors token_telemetry.py's claude-sonnet-5-5 row: Anthropic's own
-  // migration guide states Sonnet 5.5 "has the same prices as Claude Sonnet 5".
+  // Mirrors token_telemetry.py's claude-sonnet-5-5 row. Same prices as Sonnet 5
+  // except cache reads: $0.10, not $0.20 (pricing page, 2026-12-24).
   'claude-sonnet-5-5': {
     providerLabel: 'Anthropic', displayName: 'Claude Sonnet 5.5', source: 'https://platform.claude.com/docs/en/models/sonnet-5-5/overview', sourceLabel: 'Anthropic Sonnet 5.5 model page',
-    standardRates: { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 },
-    note: 'Same prices as Claude Sonnet 5. Cache read is 10% of input; cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $4/MTok.',
+    standardRates: { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
+    note: 'Same prices as Claude Sonnet 5 except cache reads, at 5% of input; cache write is the 5-minute TTL rate (125% of input); the 1h TTL rate is $4/MTok.',
   },
   'claude-opus-5': {
     providerLabel: 'Anthropic', displayName: 'Claude Opus 5', source: 'https://www.anthropic.com/news/claude-opus-5', sourceLabel: 'Anthropic Opus 5 announcement',
@@ -158,9 +170,15 @@ const PRICING: Readonly<Record<string, ModelPricing>> = {
     },
     note: 'Output includes thinking tokens. Explicit-cache storage: $0.50/MTok/hour (intro), $1.00 from 2027.',
   },
+  // Official Neon rates, checked 2026-11-23; no introductory period.
+  'gemini-4-neon': {
+    providerLabel: 'Google Gemini', displayName: 'Gemini 4 Neon', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon', sourceLabel: 'Gemini API pricing',
+    standardRates: { input: 3, cacheRead: 0.15, cacheWrite: null, output: 15 },
+    serviceTierFactors: { flex: 0.5, priority: 1.8 },
+    note: 'Output includes thinking tokens. Flat pricing across the unified 1M window; implicit caching only, starting at 4,096 tokens. No explicit cache or storage charge. Batch/Flex halve every token rate; Priority is 1.8× Standard.',
+  },
   // Mirrors token_telemetry.py's gemini-4-argon / _GEMINI_ARGON_INTRO_RATES.
-  // Verified 2026-10-14 against the pricing page: every Batch/Flex column is
-  // exactly half and every Priority column exactly 1.8×, intro and standard alike.
+  // Every Batch/Flex column is half and every Priority column is 1.8×.
   'gemini-4-argon': {
     providerLabel: 'Google Gemini', displayName: 'Gemini 4 Argon', source: 'https://ai.google.dev/gemini-api/docs/pricing#gemini-4-argon', sourceLabel: 'Gemini API pricing',
     standardRates: { input: 4, cacheRead: 0.2, cacheWrite: null, output: 20 },

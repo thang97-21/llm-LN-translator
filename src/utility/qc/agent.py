@@ -18,6 +18,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Set
 from xml.etree import ElementTree as ET
 
+from src.Deepseek.common.chapter_lint import (
+    lint_chapter,
+    parse_active_characters_by_chapter,
+    parse_forbidden_vocabulary,
+)
 from src.Deepseek.common.config import WORK_DIR
 from src.Deepseek.common.context_view import legacy_view
 from src.Deepseek.common.refusal_guard import detect_refusal
@@ -122,8 +127,15 @@ def run_qc(volume_id: str) -> Dict[str, Any]:
     truncation_flags: List[str] = []
     token_outliers: List[Dict[str, Any]] = []
     structural_flags: List[str] = []
+    lint_flags: List[Dict[str, Any]] = []
     refused: Dict[str, str] = {}
     en_texts: List[str] = []
+
+    context_xml_text = (
+        legacy_view(context_xml_path.read_text(encoding="utf-8")) if context_xml_path.exists() else ""
+    )
+    forbidden_specs = parse_forbidden_vocabulary(context_xml_text)
+    active_by_chapter = parse_active_characters_by_chapter(context_xml_text)
 
     for jp_path in jp_files:
         chapter_id = jp_path.stem
@@ -163,6 +175,16 @@ def run_qc(volume_id: str) -> Dict[str, Any]:
         if jp_breaks > 0 and en_breaks == 0:
             structural_flags.append(f"{chapter_id}: {jp_breaks} JP scene break(s), 0 in EN")
 
+        active_chars = active_by_chapter.get(chapter_id)
+        chapter_lint = lint_chapter(
+            en_text,
+            forbidden_specs=forbidden_specs,
+            chapter_id=chapter_id,
+            active_characters=active_chars or None,
+        )
+        for finding in chapter_lint.get("findings") or []:
+            lint_flags.append({"chapter_id": chapter_id, **finding})
+
     locked_names = _locked_names(context_xml_path)
     name_drifts = _name_drift(locked_names, "\n".join(en_texts))
 
@@ -184,6 +206,8 @@ def run_qc(volume_id: str) -> Dict[str, Any]:
         recommendations.append(f"{len(name_drifts)} possible name-spelling drift(s) — see name_drifts")
     if structural_flags:
         recommendations.append(f"{len(structural_flags)} structural issue(s) — see structural_flags")
+    if lint_flags:
+        recommendations.append(f"{len(lint_flags)} chapter lint warning(s) — see lint_flags")
 
     return {
         "schema": "QCReport",
@@ -199,5 +223,6 @@ def run_qc(volume_id: str) -> Dict[str, Any]:
         "token_outliers": token_outliers,
         "name_drifts": name_drifts,
         "structural_flags": structural_flags,
+        "lint_flags": lint_flags,
         "recommendations": recommendations,
     }

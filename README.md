@@ -7,11 +7,13 @@ Phase 2 selects one isolated translation route through `translation.provider`:
 `deepseek`, `qwen`, `openai`, `anthropic`, or `gemini`. Each route owns its native
 client, prompt, conversation ledger, cache policy, continuation behavior, and
 error handling; selecting one does not silently alter any of the others.
+Preparation (`prep.provider`) independently supports `deepseek`, `openai`, or
+`gemini`.
 
-A content-safety refusal mid-volume does not end the run: the chapter is
-handed to DeepSeek with the source provider's already-established translation
-decisions inherited rather than reinvented. See
-[Safety-Refusal Fallback](#safety-refusal-fallback).
+A content-safety refusal mid-volume does not end the run: an API moderation
+refusal hands the chapter to DeepSeek with the source provider's already-established
+decisions inherited, and prose-level refusals are isolated and retried via
+`retry-refused`. See [Safety-Refusal Fallback & Prose Refusals](#safety-refusal-fallback--prose-refusals).
 
 ---
 
@@ -26,9 +28,10 @@ decisions inherited rather than reinvented. See
     - [Providers](#providers)
     - [OpenAI Responses — Application and Cache Telemetry](#openai-responses--application-and-cache-telemetry)
     - [Proofreading Mode — Powered by Anthropic's Advisor Tool](#proofreading-mode--powered-by-anthropics-advisor-tool)
-    - [Safety-Refusal Fallback](#safety-refusal-fallback)
-    - [Prep — Cached Multi-turn Path](#prep--cached-multi-turn-path)
+    - [Safety-Refusal Fallback & Prose Refusals](#safety-refusal-fallback--prose-refusals)
+    - [Prep — Cached Multi-turn Path (DeepSeek)](#prep--cached-multi-turn-path-deepseek)
     - [Prep — OpenAI Responses / Batch Path](#prep--openai-responses--batch-path)
+    - [Prep — Gemini Interactions / Batch Path](#prep--gemini-interactions--batch-path)
     - [Series Continuity — The Bible Writer](#series-continuity--the-bible-writer)
   - [Configuration](#configuration)
   - [File Structure](#file-structure)
@@ -42,69 +45,75 @@ decisions inherited rather than reinvented. See
 ## What It Is
 
 A self-contained translation pipeline that ingests a Japanese EPUB, builds a
-full character/voice/continuity reference through one cache-oriented
-sequential prep conversation, translates every chapter through a
-high-capacity language model with automatic prefix caching, runs a zero-cost
-sanity gate, and outputs a finished English EPUB. On a sequel volume, it
-recalls the previous volume's names and voices without being told twice.
+full character/voice/continuity reference (`context.xml`, schema 2.0) through
+a cache-oriented prep pass, translates every chapter through a high-capacity
+language model with prefix caching, runs deterministic fidelity/sanity gates,
+and outputs a finished English EPUB (with optional e-ink device profiles and
+XTC/XTCH export). On a sequel volume, it recalls the previous volume's names
+and voices without being told twice.
 
 ## What It Is NOT
 
 - It does **not** require vector stores or retrieval-augmented modules at
   runtime — the translation prompt carries all policy inline, and preparation
-  is a bounded multi-turn metadata conversation, not a multi-phase pipeline.
-- It does **not** run multi-model quality-evaluation fan-out — the post-
-  translation gate is filesystem-only sanity checks with zero API cost.
+  is a bounded 11-block metadata build, not a multi-phase pipeline.
+- It does **not** run multi-model quality-evaluation fan-out in the CLI — the
+  post-translation `qc` gate is filesystem-only sanity checks with zero API
+  cost.
 - It does **not** maintain a publisher/author/anime-metadata database — series
   continuity is three flat JSON files (name locks, recurring phrase anchors,
   cross-volume state), a continuity aid, not a database.
-- It does **not** run multiple providers per volume by default — every API
-  call in a given run uses the same single configured provider unless a
-  content-safety refusal triggers the DeepSeek fallback.
+- It does **not** run multiple translation providers per volume by default —
+  every API call in a given run uses the same single configured provider unless
+  a content-safety refusal triggers the DeepSeek fallback or you explicitly run
+  `retry-refused`.
 
 ## Quick Start
 
 ```bash
-# 1. Clone or copy into LLM Translator/
-cd LLM Translator
+# 1. Clone or enter the repository directory
+cd llm-LN-translator
 
-# 2. Create a Python venv
-python -m venv venv
-venv\Scripts\activate   # Windows
-# source venv/bin/activate   # Linux/macOS
-
-# 3. Install Python dependencies
+# 2. Install Python dependencies
+#    Windows / non-PEP-668 Python:
 pip install -r requirements.txt
+#    Ubuntu 24.04/26.04 LTS & Debian 12+ (PEP 668 externally-managed Python):
+#    sudo apt install python3 python3-venv python3-pip
+#    Then launch via ./mtl.sh or ./mtl-ts.sh, which auto-creates .venv-runtime/
+#    and installs requirements.txt (keeping .venv/ separate for pytest).
 
-# 4. Set your API key(s) in .env, matching whichever provider(s) you use:
-#    DEEPSEEK_API_KEY, QWEN_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY
+# 3. Set your API key(s) in .env, matching whichever provider(s) you use:
+#    DEEPSEEK_API_KEY, DASHSCOPE_API_KEY (Qwen), OPENAI_API_KEY,
+#    ANTHROPIC_API_KEY, GEMINI_API_KEY (or GOOGLE_API_KEY)
 
-# 5. Drop an EPUB in raw/
+# 4. Drop an EPUB in raw/
 copy "C:\path\to\your-light-novel.epub" raw\      # Windows
 # cp /path/to/your-light-novel.epub raw/            # Linux/macOS
 
-# 6. Run the full pipeline
+# 5. Run the full pipeline
 python scripts/mtl.py run raw/your-light-novel.epub
 
 # Or step by step:
-python scripts/mtl.py extract raw/your-light-novel.epub   # -> work/<vol_id>/JP/ + barebone context.xml
-python scripts/mtl.py prep <vol_id>                        # -> context.xml via a cached multi-turn prep conversation
+python scripts/mtl.py extract raw/your-light-novel.epub   # -> work/<vol_id>/JP/ + barebone context.xml (schema 2.0)
+python scripts/mtl.py prep <vol_id>                        # -> fills 11 context.xml blocks (deepseek | openai | gemini)
 python scripts/mtl.py translate <vol_id>                   # -> work/<vol_id>/EN/
-python scripts/mtl.py qc <vol_id>                           # -> QC report (stdout, zero API cost)
-python scripts/mtl.py build <vol_id>                        # -> output/<vol_id>.epub
+python scripts/mtl.py retry-refused <vol_id>               # -> optional: re-run prose-refused chapters via retry_model
+python scripts/mtl.py qc <vol_id>                          # -> QC report (stdout, zero API cost)
+python scripts/mtl.py build <vol_id>                       # -> output/<vol_id>.epub
 ```
 
-`--dry-run` on `translate`/`build` (and the equivalent MCP tool flags) assembles
-the exact request payload without sending it or spending anything — no `EN/`
-output, no manifest changes.
+`--dry-run` on `translate`, `retry-refused`, and `build` (and the equivalent
+MCP tool flags) assembles the exact request payload or EPUB tree without
+sending anything or modifying `manifest.json`.
 
-Writing the series bible (so the *next* volume in the series detects the
-sequel automatically) is an MCP/IDE-agent action, not a CLI step — see
-[Series Continuity](#series-continuity--the-bible-writer) below.
+Writing the series bible from a finished volume is an MCP/IDE-agent action
+(`write_bible`), though `prep --create-bible` / `run --create-bible` can
+synthesize a new bible on the fly from already-translated prequel volumes in
+`work/` — see [Series Continuity](#series-continuity--the-bible-writer).
 
-A TypeScript Ink/React terminal console (`ts/`) is available as an
-alternative operator UI — `npm install` inside that directory, then
-`mtl-ts.bat` / `mtl-ts.sh` from the project root.
+A TypeScript Ink/React terminal console (`ts/`) is available as an alternative
+operator UI — `npm install` inside `ts/`, then run `mtl-ts.bat` / `mtl-ts.sh`
+from the project root.
 
 ---
 
@@ -115,29 +124,31 @@ raw/                          ← Drop EPUBs here
     │
     ▼
 [Phase 1: Librarian]          ← src/utility/librarian/ (deterministic, zero LLM calls)
-    JP chapter .md extraction, TOC parsing, illustration export
-    Writes a barebone context.xml + manifest.json
+    JP chapter .md extraction, gaiji resolution, TOC parsing, illustration export
+    Writes barebone schema 2.0 context.xml + manifest.json
     │
     ▼
-[Prep: Cached Multi-turn]     ← src/utility/prep/
-    One stable system prefix: prep policy + context shell + full JP source + bible + search evidence
-    Ten JSON-node turns assembled deterministically into context.xml
+[Prep: 11-Block Context Build] ← src/utility/prep/, src/OpenAI/prep.py, src/Gemini/prep.py
+    Selectable prep.provider: deepseek | openai | gemini
+    Deterministic Bookwalker/NDL metadata grounding + optional series bible injection
+    11 JSON-node blocks assembled deterministically into schema 2.0 context.xml
     │
     ▼
 [Phase 2: Translator]         ← src/Deepseek/, src/Qwen/, src/OpenAI/, src/Anthropic/, src/Gemini/
     One isolated route per provider — own client, prompt, conversation ledger, cache policy
+    Optional retry-refused pass on translation.retry_model for prose refusals
     │
     ▼
 [QC Gate]                     ← src/utility/qc/ (filesystem-only, zero API cost)
     Completeness, truncation, token-count outliers, name-spelling drift, structural checks
     │
     ▼
-[Bible Writer]                ← reads populated context.xml
+[Bible Writer / Generator]    ← src/utility/bible/
     Merges into bibles/<series_id>/{term_lock,verbatim_anchors,series_pack}.json
     │
     ▼
 [Phase 4: Builder]            ← src/builder/ (deterministic, zero LLM calls)
-    EPUB3 packaging, XHTML, NCX/TOC
+    EPUB3 packaging, XHTML/SNS chat styling, device profiles, optional XTC/XTCH export
     │
     ▼
 output/<vol_id>.epub          ← Finished English light novel
@@ -147,287 +158,219 @@ output/<vol_id>.epub          ← Finished English light novel
 
 llm-LN-translator runs Phase 2 on frontier-class LLMs, one isolated route per
 provider, selected by `translation.provider`. Model IDs, context limits, and
-reasoning settings change with every provider release, so this README does not
-pin them. `config.yaml` is the source of truth for what each route is currently
-configured to call.
+reasoning settings change with every provider release, so `config.yaml` is the
+source of truth for what each route currently calls.
 
 | Provider | Route | Specialized tooling |
 |---|---|---|
-| DeepSeek | `src/Deepseek/` | DRDI: EPS-band reasoning directives injected into the user turn, standing in for a native effort parameter |
-| Qwen | `src/Qwen/` | Native thinking with a configurable token budget |
-| OpenAI | `src/OpenAI/` | Native Responses API (not a compatibility wrapper) with encrypted-reasoning replay and cache telemetry. See [OpenAI Responses](#openai-responses--application-and-cache-telemetry) |
-| Anthropic | `src/Anthropic/` | **Proofreading Mode** (Anthropic's beta advisor tool) as an in-loop proofreader and validator, plus opt-in `web_search`. See [Proofreading Mode](#proofreading-mode--powered-by-anthropics-advisor-tool) |
-| Google Gemini | `src/Gemini/` | Interactions API server-side conversation with implicit caching; Long Context + Long Decode (background, >64K output) on Gemini 4 Argon |
+| DeepSeek | `src/Deepseek/` | DRDI (EPS-band reasoning directives) + DOVB voice blocks + server-side `web_search` (`web_search_20250305`); also serves as the safety-fallback and `retry-refused` target |
+| Qwen | `src/Qwen/` | Native hybrid thinking (`budget_tokens`), explicit 5m caching, partial-mode continuation |
+| OpenAI | `src/OpenAI/` | Native Responses API with encrypted-reasoning replay, Batch waves, `chapter_signals` (`configuration_update`), and cache telemetry. See [OpenAI Responses](#openai-responses--application-and-cache-telemetry) |
+| Anthropic | `src/Anthropic/` | **Proofreading Mode** (`advisor_20260301` with advisor prompt caching), server-side `web_search`, deterministic `fidelity_gate`, and Batch wavefronts with `cache_pilot: auto`. See [Proofreading Mode](#proofreading-mode--powered-by-anthropics-advisor-tool) |
+| Google Gemini | `src/Gemini/` | Interactions API sync (`previous_interaction_id`, implicit caching) + generateContent Batch API (`max_output_sync_fallback`), Google Search grounding, Long Context + Long Decode (background, >64K output on Neon/Argon/Carbon), and `fidelity_gate` |
 
 Every route receives the same prepared `context.xml` (voice guidance,
-terminology locks, scene/emotional guidance) and enforces the same
-source-first contract; only the transport, cache policy, and reasoning
-control differ, per provider API.
+terminology locks, ateji ledger, scene/emotional guidance) through the
+`context_view.py` bridge and enforces the same source-first contract; only the
+transport, cache policy, and reasoning controls differ per provider API.
 
 ### OpenAI Responses — Application and Cache Telemetry
 
 The OpenAI route is a native Responses API implementation under `src/OpenAI/`,
 not an OpenAI-compatible wrapper around another provider. `agent.py` assembles
 chapter requests and continuations, `client.py` owns the wire payload and cache
-monitor, `conversation.py` maintains local replay state, and `response.py`
-normalizes Responses output and usage into the shared MTLS boundary types.
+monitor, `conversation.py` maintains local replay state, `batch.py` manages
+Batch waves, and `response.py` normalizes Responses output and usage into the
+shared MTLS boundary types.
 
 **Request and conversation shape.** The route uses `store: false` and persists
-the complete replay ledger at the configured path. Astra and fallback profiles use
-model-scoped ledgers such as `.context/openai_conversation_gpt_6_astra.json`. Every request
-starts with a developer message containing the OpenAI master prompt plus the
-volume's prepared `context.xml`, followed by up to two recent chapter turns and
-the current Japanese chapter. Replay retains complete output items—including
-encrypted reasoning content required by the next Responses turn—while only
-visible output text is written as translated prose.
+the complete replay ledger at the configured path. Fallback and alternate
+profiles use model-scoped ledgers such as
+`.context/openai_conversation_gpt_6_astra.json`. Every request starts with a
+developer message containing the OpenAI master prompt plus the volume's
+prepared `context.xml`, followed by up to two recent chapter turns and the
+current Japanese chapter. Replay retains complete output items — including
+encrypted reasoning content required by the next Responses turn — while only
+visible output text is written as translated prose. Changed `chapter_signals`
+profiles emit a Responses `configuration_update` item in `reasoning.mode=standard`.
 
 **Explicit fixed-prefix caching.** The default cache policy is `explicit` with
 a 30-minute TTL. MTLS adds one explicit breakpoint to the developer
 `input_text` block and sends a deterministic `prompt_cache_key` derived from
-the configured model, prompt profile, and that complete developer prefix. The key contains no
-title or user-identifying text and changes automatically when the model,
-master prompt, or injected context changes. Conversation replay and the
-current chapter come after the breakpoint, so they remain ordinary input under
-this policy. Consequently, low total cache coverage can be normal even when
-the intended breakpoint is recovered perfectly.
-
-OpenAI cache reads and writes are provider-side facts. MTLS reads
-`usage.input_tokens_details.cached_tokens` and `cache_write_tokens` from the
-API response; local tokenization cannot reconstruct either value.
+the configured model, prompt profile, and complete developer prefix. The key
+contains no title or user-identifying text and changes automatically when the
+model, master prompt, or injected context changes. Conversation replay and the
+current chapter come after the breakpoint, so low total cache coverage can be
+normal even when the intended breakpoint is recovered perfectly.
 
 | OpenAI metric | Calculation | Interpretation |
 |---|---|---|
-| **Breakpoint Success Rate** | Successful recoveries ÷ eligible repeat calls | Health of the explicit developer-prefix breakpoint. The cold first call is excluded. |
+| **Breakpoint Success Rate** | Successful recoveries ÷ eligible repeat calls | Health of the explicit developer-prefix breakpoint (cold first call excluded). |
 | **Prefix Recovery** | Recovered expected-prefix tokens ÷ total expected-prefix opportunity tokens | Weighted measure of how completely the fixed prefix was recovered. |
 | **Total Cache Coverage** | Cache-read tokens ÷ all input tokens | Cost-coverage information, not an OpenAI health warning. |
-| **Cache Economics** | Read, write, and ordinary input tokens plus baseline cost, actual cost, and net savings | Shows whether later reads repay the priced cache write. Also reports the read-to-write token ratio. |
+| **Cache Economics** | Read, write, and ordinary input tokens plus baseline cost, actual cost, and net savings | Shows whether later reads repay the priced cache write, plus read-to-write ratio. |
 
 The OpenAI monitor warns only when **Breakpoint Success Rate** or **Prefix
-Recovery** falls below `0.90`, after at least two eligible repeat calls. It does
-not apply the `0.70` total-hit threshold used by growing-prefix provider routes.
-A healthy fixed-prefix run may therefore report 100% breakpoint success, 100%
-prefix recovery, and only about 15% total coverage; those values describe a
-narrow but fully functioning cache rather than a cache failure.
+Recovery** falls below `0.90` after at least two eligible repeat calls.
 
-Astra remains selectable in `config.yaml`; GPT-6 Sol is the default and GPT-6
-Luna is its fallback. An eligible access or transport failure can pin the
-volume to Luna. The checked-in `allow_mixed_model_volume: true` permits a
-chapter-boundary switch after committed Sol chapters, with a model-specific
-conversation ledger. Set it to `false` to record `fallback_pending` instead;
-`resume_pending: true` then explicitly resumes that boundary on Luna.
+**Fallback & Batch.** `gpt-6.1-sol` is the configured primary model, with
+`gpt-6-luna` as its operational fallback (Astra remains selectable). An
+eligible access or transport failure can pin the volume to Luna at a clean
+chapter boundary; `allow_mixed_model_volume: true` permits continuing after
+committed primary chapters with a model-scoped ledger.
 
-**Artifacts.** Each OpenAI translator call adds cache reads, cache writes,
-ordinary input, output, the three cumulative ratios, net cache savings, and
-total estimated cost to `LOG/token_log_<run-stamp>.md`. Credential-free dry
-runs report the cache mode, a SHA-256 digest of the key, and explicit breakpoint
-count without exposing the key itself. Dry runs remain single-turn and make no
-API call, so they cannot report cache hits, writes, or billed savings.
-
-Logs created before `cache_write_tokens` telemetry was added retain valid cache
-read counts, but their write cost and net savings cannot be reconstructed
-exactly. Use a new live run when billing-accurate cache economics are required.
-
-**OpenAI Batch.** `translation.openai.batch.enabled` is on by default for the
-GPT-6 family. Set it to `false` to force synchronous Responses calls. The
-checked-in translation route uses `gpt-6-sol`, with `gpt-6-luna` as fallback.
-
-Batch requests follow the Anthropic Fable 5.1 wave pattern while retaining
-OpenAI's persistent Responses reasoning ledger. Each wave freezes one replay
-prefix, submits chapter requests as JSONL to `/v1/responses`, and commits
-completed raw output (including encrypted reasoning items) in chapter order
-before the next wave is assembled. Chapters in the same wave intentionally do
-not see one another; lower `batch.wave_size` when continuity matters more than
-throughput. A one-chapter seed wave (`seed_chapters: 1`) establishes the first
-translation decisions without abandoning Batch pricing.
-
-`batch.persistence_file` stores submitted job IDs and file IDs atomically. An
-interrupted run drains that ledger before submitting new work, so it does not
-duplicate accepted jobs. Missing or transient result lines remain pending for a
-later retry; model-access failures may switch at a clean boundary to the
-configured GPT-6 Luna fallback. If a primary-model chapter has already committed and
-mixed-model continuation is disabled, the route records `fallback_pending`
-instead of silently combining incompatible reasoning state.
+`translation.openai.batch.enabled` is on by default. Batch requests run in
+waves (`wave_size: 4`, `seed_chapters: 1`): each wave freezes one replay
+prefix, submits chapter requests as JSONL to `/v1/responses`, and commits raw
+output (including encrypted reasoning items) in chapter order before assembling
+the next wave. `batch.persistence_file` stores submitted job IDs atomically so
+interrupted runs drain accepted work without duplicating jobs.
 
 ### Proofreading Mode — Powered by Anthropic's Advisor Tool
 
-**Proofreading Mode** is the formal name for `translation.anthropic.advisor` —
-the label an operator actually sees, in this README and in the TypeScript
-console's Configuration screen (`Translation → Anthropic → Proofreading Mode`)
-alike. Under the hood it is powered by Anthropic's beta `advisor_20260301`
-tool: a second, higher-intelligence model consulted mid-generation by the
-executor itself, mid-turn, on its own judgment of need — not a second pass,
-not a separate QC stage. One consult serves both purposes Runs 1–11 validated
-independently and then confirmed work together in the same call: real-world
-reference grounding (does a claimed subculture reference, public figure, or
-historical detail actually check out) and craft/proofreading judgment
-(name-form drift, locked-anchor collisions, register calls the executor is too
-close to its own prose to catch). `enabled: true` by default — eleven manual
-dry runs (`docs/anthropic-advisor-mode-plan.md`,
-`docs/anthropic-advisor-mode-spec.md`) closed out the validation this ships on.
+**Proofreading Mode** is the operator-facing name for
+`translation.anthropic.advisor` (in this README and in the TypeScript console's
+Configuration screen under `Translation → Anthropic → Proofreading Mode`).
+Under the hood it uses Anthropic's beta `advisor_20260301` tool: a second,
+higher-intelligence model consulted mid-generation by the executor itself on
+its own judgment of need — serving both real-world reference grounding and
+craft/proofreading judgment (name-form drift, locked-anchor collisions,
+register calls) in a single consult.
 
-**Model choice.** `advisor.model` selects which model does the consulting,
-among four options, each on Anthropic's own executor/advisor compatibility
-table (`ADVISOR_COMPATIBILITY` in `src/Anthropic/client.py`, checked fail-fast
-at startup):
+**Default state & model compatibility.** Proofreading Mode is **off by default**
+(`advisor.enabled: false` in `config.yaml`). When enabled, `advisor.model`
+selects the consulting model against the active executor per Anthropic's
+executor/advisor compatibility table (`ADVISOR_COMPATIBILITY` in
+`src/Anthropic/client.py`). Plaintext `advisor_result` output is available on
+`claude-sonnet-5` with `claude-opus-4-8` or `claude-sonnet-5` as advisor; newer
+Claude-5 executors (such as `claude-sonnet-5-6`, `claude-opus-5-6`,
+`claude-sonnet-5-5`, `claude-fable-5-2`) return encrypted
+`advisor_redacted_result` blocks. Effort below `high` fails fast when
+Proofreading Mode is enabled.
 
-| Advisor model | Result type | Notes |
-|---|---|---|
-| `claude-opus-4-8` (default) | plaintext `advisor_result`, human-readable | Validated in Runs 8–11. Requires executor `claude-sonnet-5`. |
-| `claude-sonnet-5` | plaintext | Same-tier peer to a `claude-sonnet-5` executor. |
-| `claude-opus-5` | encrypted `advisor_redacted_result` | Not compatible with `claude-opus-4-8` as executor. |
-| `claude-fable-5-1` | encrypted | Anthropic's own recommendation for maximum quality lift on a Sonnet executor; valid against every documented executor this route supports. |
+**Advisor caching & economic gating.** `advisor.caching.enabled: true` sends
+Anthropic's `caching` block on the advisor tool definition (inheriting the
+route's `caching.ttl`, default `1h`) so repeated consults across a volume read
+the stable prefix instead of re-paying fresh input on every call.
+`advisor.require_signal: true` activates Proofreading Mode only on chapters
+carrying a `chapter_signals` risk entry (ambiguity, ateji, multi-speaker,
+voice-contrast, or subculture reference) combined with a WARM/HOT EPS band.
+`max_uses: 2` caps consults per request and `max_tokens: 24000` bounds each
+consult's output.
 
-**Proofreading Mode is off by default.** The route's default executor is
-`claude-opus-5-5`, and Anthropic's advisor compatibility table documents no
-advisor for it, and does not list it as an advisor either (checked 2026-09-23). An
-undocumented pairing is not assumed valid, so `client.py` fails fast if
-`advisor.enabled: true` meets an Opus 5.5 executor. To run Proofreading Mode,
-set `model: claude-sonnet-5` (the executor Runs 1–11 validated it against)
-and `advisor.enabled: true`.
+**Pause-turn resumption.** A deep consult can end a turn early with
+`stop_reason: pause_turn`. Both synchronous and Batch paths resend the
+unchanged assistant message (`agent.py::_resolve_pauses`) up to
+`max_pause_resumes` (default 2), preserving all text already generated.
 
-**Economic gating.** `advisor.require_signal: true` (default) turns
-Proofreading Mode on for a request only when the chapter actually carries a
-`chapter_signals` risk entry — ambiguity, ateji, multi-speaker, voice-contrast,
-or a subculture reference — combined with a WARM/HOT EPS band. EPS band alone
-is deliberately not sufficient; this session's evidence measured that gate as
-uneconomical and rejected it (`src/Anthropic/agent.py::_tools_qualify`,
-`optimization.py::build_advisor_guidance`). `max_uses: 2` caps consults per
-request; `max_tokens: 24000` bounds each consult's own output.
+**Fidelity gate & `web_search`.**
+- `fidelity_gate` (`enabled: true`, `block_on: [structural]`) runs a zero-cost
+  deterministic completeness check on every finished chapter before stamping it
+  completed — catching dropped illustration plates (`structural`) and logging
+  anchor warnings (`QC/anchor_warnings.md`) without burning tokens.
+- `web_search` (`web_search_20250305`, `require_signal: true`, `max_uses: 5`)
+  is an independent, non-beta server tool that can run alongside, instead of,
+  or without Proofreading Mode.
 
-**Pause-turn resumption.** A deep consult can end the turn early with
-`stop_reason: pause_turn` rather than completing generation. Both the
-synchronous and Batch paths resend the unchanged assistant message
-(`agent.py::_resolve_pauses`) until the turn actually finishes or
-`max_pause_resumes` (default 2) is exhausted — content already written before
-the pause is preserved and accumulated across every resumed response, never
-discarded. Verified directly against Anthropic's Batch documentation: server
-tools including `advisor` run inside Batch, and a batch-path pause is resolved
-via one synchronous follow-up call per pause rather than a second batch job,
-since Batch already runs more agentic-loop iterations before pausing than the
-synchronous path does.
+### Safety-Refusal Fallback & Prose Refusals
 
-**Master-prompt coupling.** Proofreading Mode's craft judgment is measured
-against the same standard the executor itself writes to: a
-`<proofreading_discipline>` block in `master_prompt_anthropic_en.md` (a
-sibling to `<anti_translationese>`) codifying recurring LLM-output patterns
-this project's own QC audits have caught — em-dash overuse as a default
-connector rather than a deliberate device, nonstandard ellipsis runs,
-hedge-word monotony, reflexive "somehow" translations, italics doing double
-duty for both interiority and emphasis, and uniform acknowledgment tags. The
-advisor is directed to weigh in on these the same way it weighs in on
-name-form drift or a locked-anchor collision.
+Two distinct refusal paths are handled automatically:
 
-**`web_search` (opt-in, independent of Proofreading Mode).** A separate,
-non-beta tool (`translation.anthropic.web_search`, `enabled: false` by
-default) a chapter can need independently of, alongside, or instead of
-Proofreading Mode — Run 9 confirmed all four combinations behave correctly.
-Off by default because its $10/1,000-search cost and query-level economy
-guardrail remain unvalidated at the same standard Proofreading Mode cleared.
-
-### Safety-Refusal Fallback
-
-Any non-DeepSeek provider can refuse a chapter on content-safety grounds. The
-refusal is treated as deterministic — retrying the identical payload against
-the identical gate fails identically — so the route does not retry. Instead:
+**1. API moderation refusals (`safety_fallback.py`).** Any non-DeepSeek
+provider can reject a chapter at the API gate on content-safety grounds. The
+refusal is treated as deterministic — the route does not retry. Instead:
 
 1. The refusal code is captured for the audit trail.
 2. An **inheritance agent** (one DeepSeek call on the `prep` config) reads
    every EN chapter already produced and summarizes the decisions the source
-   provider actually established — names, honorific practice as observed,
-   landmarks, epithets, voice, terminology.
-3. That summary is injected into a `<translation_inheritance>` block in
-   `context.xml`, so the DeepSeek run that finishes the volume inherits those
-   decisions instead of reinventing them.
-4. If the inheritance step itself fails, the original refusal is re-raised
-   rather than falling through to a cold translation — a run that stops is
-   recoverable; a volume that silently drifts in terminology mid-book is not.
+   provider established — names, honorifics, landmarks, epithets, voice,
+   terminology.
+3. That summary is injected into `<translation_inheritance>` in `context.xml`
+   so DeepSeek finishes the chapter without drifting mid-book.
+4. If the inheritance step fails, the original refusal is re-raised rather than
+   falling through to a cold translation.
 
-Every firing writes `work/<vol_id>/QC/inheritance_translator.json` — the exact
-refusal, every chapter completed before it, and the governing config. Its
-presence makes a cross-provider consistency copypass mandatory in QC.
+Every firing writes `work/<vol_id>/QC/inheritance_translator.json`. Enabled by
+default for all non-DeepSeek providers (`translation.safety_fallback.enabled`).
 
-On by default for every non-DeepSeek provider (`translation.safety_fallback.enabled`,
-one shared switch, not per-provider) — see `src/Deepseek/common/safety_fallback.py`.
+**2. Prose-level refusals (`refusal_guard.py` + `retry-refused`).** When a
+model returns HTTP 200 but declines the chapter in prose instead of translating
+it, `reconcile_refusals()` detects it at the end of the run and marks the
+chapter `translation_status: "refused"` in `manifest.json`. Refusal text stays
+in `EN/` for inspection, is excluded from `qc` and `build` (controlled by
+`builder.refused_chapter_policy: skip | placeholder`), and is skipped by plain
+`translate` runs. Re-run only those chapters with:
 
-**Why refusals happen at all.** Each non-DeepSeek provider runs its own
-content-safety classifier, tuned to that provider's own policy — this
-pipeline does not control or configure it. Ordinary light-novel conventions
-sit close enough to that boundary that behavior varies by provider and by
-material: a comedic beat built on a risqué joke or teasing innuendo can trip
-one provider's classifier while another treats it as unremarkable genre
-content; material that reads as more explicitly sexual trips a refusal far
-more consistently, across most providers. Neither outcome reflects a defect
-in this pipeline — it is the provider's own policy surface, encountered live.
+```bash
+python scripts/mtl.py retry-refused <vol_id>
+```
 
-In practice, DeepSeek shows the lowest refusal rate of the four routes and
-the highest tolerance for ordinary genre material — including, in observed
-runs, chapters that a different route declined outright, which DeepSeek
-completed as ordinary translation work with no intervention needed.
+`retry-refused` routes each refused chapter through `translation.retry_model`
+(default DeepSeek) with the cross-provider safety fallback turned off,
+rebuilding prior-chapter conversation context from disk (`prior_chapters.py`).
 
-This is a current observation, not a guarantee. A provider's safety
-classifier is that provider's own policy, on that provider's own release
-schedule — not this codebase's. A route that handles a given volume cleanly
-today is not bound to keep doing so after a future model or policy update,
-on any provider, DeepSeek included.
-
-### Prep — Cached Multi-turn Path
+### Prep — Cached Multi-turn Path (DeepSeek)
 
 `src/utility/prep/agent.py::run_prep()` builds `context.xml` before
-translation starts. Multi-turn is the active default path
-(`prep.multi_turn.enabled`); parallel cache-warmed fan-out remains available
-as an explicitly selected recovery strategy, and a one-shot unified call is
-the final fallback. The active path fails closed — a turn or assembly error
-preserves its JSON artifacts for explicit retry rather than silently
-spending on a second strategy.
+translation starts. With `prep.provider: deepseek` (the default), multi-turn is
+the active path (`prep.multi_turn.enabled`); parallel cache-warmed fan-out
+remains available as an explicitly selected legacy strategy, and a one-shot
+unified call is the final fallback. The active path fails closed — a turn or
+assembly error preserves its JSON artifacts for explicit retry rather than
+silently spending on a second strategy.
 
-**The 12-block shell.** The Librarian (`librarian/agent.py::_write_context_placeholder`)
-writes `context.xml` immediately after extraction: `<opf_metadata>` populated
-in place from the EPUB's own OPF data, plus twelve further blocks seeded
-`<pending/>`, each tagged with its owning agent. Of those twelve, ten
-are filled by the multi-turn prep conversation in one persisted sequential
-DeepSeek conversation — one JSON-node turn per block
-(`block_prompts.py::MULTITURN_BLOCK_ORDER`), assembled into schema 2.0 XML
-once every turn is done, then checked for agreement between blocks. The
-result of those checks is saved in `manifest.json`. The remaining two stay outside prep's own accounting: `character_attribute_anchors`
-is never generated by any path in this lightweight client (a block name
-inherited from the original heavier pipeline, permanently omitted here — see
-`block_prompts.py`'s own ownership comment), and `translation_inheritance`
-stays `<pending/>` unless the Safety-Refusal Fallback above actually fires.
-
-### Prep — OpenAI Responses / Batch Path
-
-Selecting `prep.provider: openai` uses the same `build_multiturn_system_prompt()`
-and `build_multiturn_task_suffix()` contract as the DeepSeek prep pipeline. One
-native Responses request is created for every active prep block; with
-`prep.openai.batch.enabled: true`, all of them are submitted in one durable
-OpenAI Batch job and tracked in `prep.openai.batch.persistence_file`. Completed
-JSON nodes are written under `.context/openai_prep/`, so an interrupted run can
-resume accepted work without resubmitting completed blocks. Set the flag to
-`false` to use the same block loop through synchronous Responses calls.
+**The 13-block shell (11 filled by prep).** The Librarian
+(`librarian/agent.py::_write_context_placeholder`) writes `context.xml`
+(schema 2.0) immediately after extraction: `<opf_metadata>` populated in place
+from the EPUB's OPF data, plus thirteen further blocks seeded `<pending/>`.
+Of those thirteen, **eleven** are filled by prep (`block_prompts.py::MULTITURN_BLOCK_ORDER`:
+`volume_identity`, `world_setting`, `name_map`, `character_roster`,
+`voice_fingerprints`, `relationship_graph`, `verbatim_anchors`,
+`chapter_titles_en`, `ateji_ledger`, `chapter_plan`, `translation_brief`),
+assembled deterministically into schema 2.0 XML, then checked for cross-block
+agreement and source consistency (`source_checks.py`). The remaining two stay
+outside prep's own accounting: `character_attribute_anchors` is permanently
+omitted in this lightweight client, and `translation_inheritance` stays
+`<pending/>` unless the Safety-Refusal Fallback fires.
 
 **Metadata search.** Before the conversation starts, prep resolves the
 volume's Japanese title/author against `web_search_chain.py`'s
-`MetadataSearchChain` — retrieval kept deterministic and separate from model
-reasoning, so blocks that need real-world grounding (series continuity,
-publisher conventions, cast canon) work from actual search results rather
-than a model guess. It tries the locked Bookwalker search URL directly first
-(`bookwalker_direct`), then falls through configured providers in fixed
-order on the first hit — Brave (queried as `site:bookwalker.jp <keyword>`),
-Japan's National Diet Library catalog (NDL), SerpAPI, Tavily, Exa. Every
-result is host-allowlisted to `bookwalker.jp` and `ndlsearch.ndl.go.jp`
-only — no other domain is ever returned as evidence — and provider API keys
-are read from environment variables only, never serialized into the
-evidence trail. The chain's result folds into the conversation's stable
-system prefix as grounding evidence and is persisted to
-`.context/prep_web_search.json` for audit.
+`MetadataSearchChain` — deterministic retrieval kept separate from model
+reasoning. It tries Bookwalker directly (`bookwalker_direct`), then falls
+through configured providers in fixed order on the first hit — Brave
+(`site:bookwalker.jp`), Japan's National Diet Library catalog (NDL), SerpAPI,
+Tavily, Exa. Results are host-allowlisted to `bookwalker.jp` and
+`ndlsearch.ndl.go.jp` only, and persisted to `.context/prep_web_search.json`.
 
-Every model turn — prep's fifteen and the search chain's provider calls
-alike — writes a row to the per-volume cost ledger under
-`work/<volume_id>/LOG/`.
+Every model turn — prep's eleven block turns and any search calls — writes a
+row to the per-volume cost ledger under `work/<volume_id>/LOG/`.
+
+### Prep — OpenAI Responses / Batch Path
+
+Selecting `prep.provider: openai` dispatches to `src/OpenAI/prep.py` using the
+same `prep_prompt_deepseek_en.xml` contract and JSON-node schemas. With
+`prep.openai.batch.enabled: true`, the 11 blocks are submitted in two durable
+OpenAI Batch waves — foundation blocks (`volume_identity` through
+`voice_fingerprints`) first, then the six dependent blocks that cite them —
+tracked in `prep.openai.batch.persistence_file`. Completed JSON nodes persist
+under `.context/openai_prep/` so interrupted runs resume without resubmitting
+finished blocks. Set `batch.enabled: false` for the same two waves over
+synchronous Responses calls.
+
+### Prep — Gemini Interactions / Batch Path
+
+Selecting `prep.provider: gemini` dispatches to `src/Gemini/prep.py` using the
+same prep prompt and 11-block JSON-node contract, enforcing strict JSON Schema
+output (`response_mime_type: application/json`, `strict_json_schema: true`)
+with optional Google Search grounding. With `prep.gemini.batch.enabled: true`,
+all 11 blocks are packed into one durable generateContent Batch job (tracked in
+`.context/gemini_prep_batch_state.json`). With `batch.enabled: false`, blocks
+run sequentially via the Interactions API with `previous_interaction_id`
+chaining over Gemini's implicit cache.
 
 ### Series Continuity — The Bible Writer
 
-`bibles/<series_id>/` is three flat, human-readable JSON files:
+`bibles/<series_id>/` holds three flat, human-readable JSON files:
 
 | File | Content |
 |------|---------|
@@ -436,66 +379,91 @@ alike — writes a row to the per-volume cost ledger under
 | `series_pack.json` | Volumes processed, merged voice fingerprints, last-known emotional-proximity band per character |
 
 On the *next* volume of a series, prep matches its JP title against every
-`series_pack.json`; a match loads the bible and injects it so the model
-reuses locked names and voices instead of reinventing them. Writing the bible
-is deliberately MCP/IDE-agent-only, not a CLI command.
+`series_pack.json`; a match loads the bible and injects it so the model reuses
+locked names and voices instead of reinventing them.
+
+Writing a bible from a finished volume is an MCP/IDE-agent action
+(`write_bible`). If you are prepping a sequel and no bible exists yet in
+`bibles/`, pass `--create-bible` (and optionally `--prequel-volumes`) to
+`mtl.py prep` or `mtl.py run` to generate one automatically from matching
+already-translated prequel volumes in `work/` (`src/utility/bible/generator.py`).
 
 ---
 
 ## Configuration
 
 One control surface per provider in `config.yaml`, selected by
-`translation.provider`:
+`prep.provider` (`deepseek | openai | gemini`) and `translation.provider`
+(`deepseek | qwen | openai | anthropic | gemini`):
 
 ```yaml
-translation:
-  provider: deepseek        # deepseek | qwen | openai | anthropic | gemini
+prep:
+  provider: deepseek        # deepseek | openai | gemini
 
-  deepseek:
+translation:
+  provider: anthropic       # deepseek | qwen | openai | anthropic | gemini
+
+  retry_model:
+    provider: deepseek
     model: deepseek-v4-pro
     thinking:
       enabled: true
-      budget_tokens: 48000
+      effort: max
+
+  deepseek:
+    model: deepseek-flash   # deepseek-flash | deepseek-v4-pro
+    thinking:
+      enabled: true
+      effort: max           # max | high | low
 
   safety_fallback:
-    enabled: true            # default ON for every non-DeepSeek provider
+    enabled: true           # default ON for every non-DeepSeek provider
 ```
 
 See `config.yaml` for the full documented parameter set per provider —
-generation limits, thinking/effort controls, caching, conversation
-compaction, and continuation behavior are all configured independently per
-route.
+generation limits, thinking/effort controls, caching, batch wavefronts,
+fidelity gates, conversation compaction, and continuation behavior are all
+configured independently per route.
 
 ---
 
 ## File Structure
 
 ```
-mtls/
-├── config.yaml                 ← Master config: one section per provider + shared knobs
-├── requirements.txt            ← Python dependencies
-├── README.md                   ← This file
-├── mtl.bat / mtl.sh             ← CLI launcher (Windows / Linux+macOS)
+llm-LN-translator/
+├── config.yaml                  ← Master config: prep + 5 translation routes + builder + MCP
+├── requirements.txt             ← Python dependencies
+├── README.md                    ← This file
+├── ARCHITECTURE.md              ← Maintainer architecture map with code/line citations
+├── mtl.bat / mtl.sh             ← Python CLI launchers (Windows / Linux+macOS)
+├── mtl-ts.bat / mtl-ts.sh       ← TypeScript TUI launchers
 │
 ├── src/
-│   ├── Deepseek/                ← Shared infrastructure (common/, mcp/) + the DeepSeek route
+│   ├── Deepseek/                ← Shared cross-provider infra (common/, mcp/) + DeepSeek route
 │   │   └── common/
-│   │       ├── config.py, atomic_io.py, llm_types.py
-│   │       ├── token_telemetry.py    ← Shared pricing table, per-run cost log
-│   │       └── safety_fallback.py    ← Shared provider→DeepSeek content-refusal fallback
+│   │       ├── config.py, atomic_io.py, llm_types.py, context_view.py
+│   │       ├── token_telemetry.py, chapter_signals.py, chapter_lint.py
+│   │       ├── structural_fidelity.py, verbatim_anchors.py, voice_modes.py
+│   │       ├── ateji.py, foreign_names.py, source_checks.py, illustration_reinjection.py
+│   │       └── safety_fallback.py, refusal_guard.py, prior_chapters.py
 │   ├── Qwen/                    ← Qwen route
-│   ├── OpenAI/                  ← OpenAI Responses route
-│   ├── Anthropic/               ← Anthropic Messages route
-│   ├── Gemini/                  ← Gemini Interactions route
+│   ├── OpenAI/                  ← OpenAI Responses translation + prep route
+│   ├── Anthropic/               ← Anthropic Messages route (Proofreading Mode, Batch, fidelity gate)
+│   ├── Gemini/                  ← Gemini Interactions/Batch translation + prep route
 │   ├── utility/
-│   │   ├── librarian/           ← Phase 1: EPUB extraction
-│   │   ├── prep/                ← context.xml builder
+│   │   ├── librarian/           ← Phase 1: EPUB extraction + gaiji resolution
+│   │   ├── prep/                ← context.xml builder (schema 2.0)
+│   │   ├── bible/               ← Series bible writer + prequel bible generator
 │   │   └── qc/                  ← Filesystem-only sanity gate
-│   └── builder/                 ← Phase 4: EPUB assembly
+│   └── builder/                 ← Phase 4: EPUB assembly, device profiles, XTC/XTCH export
 │
 ├── scripts/
-│   └── mtl.py                   ← CLI: extract, prep, translate, qc, build, run, list, status
+│   ├── mtl.py                   ← CLI: extract, prep, translate, retry-refused, qc, build, run, list, status
+│   ├── echo_report.py           ← Cross-chapter repeated-line audit
+│   ├── name_sheet.py            ← Pre-translation foreign katakana name review/override
+│   └── reinject_illustrations.py ← Restore dropped illustration tags into EN/
 │
+├── tests/                       ← 40 pytest suites (run via .venv/Scripts/python.exe -m pytest)
 └── ts/                          ← TypeScript Ink/React terminal console (optional)
 ```
 
@@ -504,35 +472,32 @@ mtls/
 ## CLI Reference
 
 ```bash
-python scripts/mtl.py extract <epub_path>     # Phase 1: EPUB → JP chapters + barebone context.xml
-python scripts/mtl.py prep <vol_id>           # Fills context.xml via the configured prep conversation
-python scripts/mtl.py translate <vol_id>      # Phase 2: JP → EN via the configured provider
-python scripts/mtl.py translate <vol_id> --dry-run   # Assemble the payload, send nothing
-python scripts/mtl.py qc <vol_id>             # Filesystem-only sanity gate (zero API cost)
-python scripts/mtl.py build <vol_id>          # Phase 4: EN → EPUB
-python scripts/mtl.py run <epub_path>         # Full pipeline: extract → prep → translate → qc → build
-python scripts/mtl.py list                    # List volumes in work/
-python scripts/mtl.py status <vol_id>         # Pipeline state + chapter completion summary
+python scripts/mtl.py extract <epub_path> [--volume-id ID] [--force-rerun]
+python scripts/mtl.py prep <vol_id> [--series-id ID] [--force-rerun] [--create-bible] [--prequel-volumes ...]
+python scripts/mtl.py translate <vol_id> [-c CH ...] [--no-thinking-log] [--dry-run]
+python scripts/mtl.py retry-refused <vol_id> [--dry-run]
+python scripts/mtl.py qc <vol_id>
+python scripts/mtl.py build <vol_id> [-o FILE] [--dry-run] [--profile standard|passthrough|xteink-x3|xteink-x4] [--emit-xtc xtc|xtch]
+python scripts/mtl.py run <epub_path> [--volume-id ID] [--series-id ID] [--create-bible] [--no-thinking-log] [--force-rerun]
+python scripts/mtl.py list
+python scripts/mtl.py status <vol_id>
 ```
-
-No `bible` CLI command — see [Series Continuity](#series-continuity--the-bible-writer).
 
 ---
 
 ## MCP Tools
 
 An MCP server exposes every phase (Librarian, Prep, Translator, QC, Bible
-Writer, Builder) as a callable tool for IDE-agent integration — the agent
-calls one tool per phase instead of manually orchestrating sub-steps.
+Writer, Builder) as callable tools for IDE-agent integration (20 tools total):
 
-| Server | Phase |
-|--------|-------|
-| Librarian | 1 |
-| Prep — `prep_volume(volume_id, series_id=None)` | 1.P |
-| Translator — `translate_chapter`, `run_translator` (both take `dry_run`) | 2 |
-| QC — `qc_volume(volume_id)` | Gate |
-| Bible — `write_bible(volume_id, series_id=None)` | Continuity |
-| Builder | 4 |
+| Server | Phase | Key tools |
+|--------|-------|-----------|
+| Librarian | 1 | `run_librarian`, `extract_epub`, `parse_opf_metadata`, `parse_toc`, `convert_xhtml_to_markdown`, `detect_publisher`, `catalog_images`, `split_content` |
+| Prep | 1.P | `prep_volume(volume_id, series_id=None)` |
+| Translator | 2 | `translate_chapter`, `run_translator` (both take `dry_run`) |
+| QC | Gate | `qc_volume(volume_id)` |
+| Bible | Continuity | `write_bible(volume_id, series_id=None)` |
+| Builder | 4 | `run_builder`, `markdown_to_xhtml`, `generate_opf`, `generate_nav`, `merge_translated_shards`, `optimize_image`, `package_epub` |
 
 Start the server: `python -m src.Deepseek.mcp.server`
 
@@ -540,20 +505,21 @@ Start the server: `python -m src.Deepseek.mcp.server`
 
 ## Requirements
 
-- **Python** 3.11+
-- **Node.js** 20+ (TypeScript console only)
+- **Python** 3.11+ (on Ubuntu/Debian, install `python3-venv` and `python3-pip` so `./mtl.sh` / `./mtl-ts.sh` can bootstrap `.venv-runtime/` on PEP 668 systems)
+- **Node.js** 20+ (TypeScript console and optional XTC/XTCH converter only; optional per-machine overrides: `XTC_CONVERTER_PATH`, `XTC_FONT_PATH`)
 - An API key for whichever provider(s) you configure, set via `.env`
 
-Python packages: `anthropic`, `openai`, `pyyaml`, `python-dotenv`, `lxml`, `beautifulsoup4`, `Pillow`, `tiktoken`, `mcp`
+Python packages (`requirements.txt`): `anthropic>=0.100.0`, `openai>=2.0.0`,
+`google-genai>=2.3.0`, `pyyaml>=6.0`, `python-dotenv>=1.0`, `lxml>=5.0`,
+`beautifulsoup4>=4.12`, `Pillow>=10.0`, `tiktoken>=0.7`, `mcp>=2.0.0`.
 
 ---
 
 ## context.xml
 
 Every volume gets a `context.xml` at `work/<volume_id>/context.xml` — the
-translator's entire continuity/voice/terminology reference. `extract` writes
-a barebone version; `prep` fills the generated blocks through a cached
-sequential conversation. Root shape:
+translator's entire continuity/voice/terminology reference. `extract` writes a
+barebone schema 2.0 shell; `prep` fills the 11 generated blocks. Root shape:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -561,12 +527,13 @@ sequential conversation. Root shape:
   <opf_metadata format="json">{...raw OPF passthrough...}</opf_metadata>
   <volume_identity>...</volume_identity>
   <world_setting type="...">...</world_setting>
-  <name_map>...</name_map>                       <!-- locked names, and cultural terms -->
+  <name_map>...</name_map>                       <!-- locked names and cultural terms -->
   <character_roster>...</character_roster>
   <voice_fingerprints>...</voice_fingerprints>
   <relationship_graph>...</relationship_graph>
   <verbatim_anchors>...</verbatim_anchors>
   <chapter_titles_en>...</chapter_titles_en>
+  <ateji_ledger>...</ateji_ledger>               <!-- dual-meaning ruby / ateji ledger -->
   <chapter_plan>...</chapter_plan>               <!-- cast, narrators, scenes, risk signals -->
   <translation_brief>...</translation_brief>
   <character_attribute_anchors status="pending"><pending/></character_attribute_anchors>
@@ -578,9 +545,8 @@ Older volumes use schema 1.0, and both load the same way:
 `src/Deepseek/common/context_view.py` gives every reader the 1.0 shape.
 
 `character_attribute_anchors` and `translation_inheritance` stay `<pending/>`
-until their owning feature runs — the former is out of scope for this client,
-the latter only populates on a safety-refusal fallback. You can translate
-without running prep at all (the master prompt carries enough inline
-guidance), but the translator logs a loud warning when it does, since
-character voice, locked names, and continuity anchors are all off in that
-mode.
+until their owning feature runs — the former is permanently omitted in this
+client, the latter populates only on a safety-refusal fallback. You can
+translate without running prep at all (the master prompt carries inline
+guidance), though the translator logs a warning because character voice, locked
+names, and continuity anchors are inactive in that mode.

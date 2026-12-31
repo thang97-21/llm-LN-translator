@@ -69,6 +69,12 @@ from src.Deepseek.common.verbatim_anchors import (
     parse_anchors,
     reconcile_chapter,
 )
+from src.Deepseek.common.chapter_lint import (
+    format_lint_warnings_markdown,
+    lint_chapter,
+    parse_forbidden_vocabulary,
+    sanitize_leading_whitespace,
+)
 from src.Deepseek.common.llm_types import LLMTermination
 from src.Deepseek.common.structural_fidelity import (
     DEFAULT_RATIO_TOLERANCE,
@@ -139,6 +145,7 @@ class AnthropicTranslator:
             parse_anchors(context_xml), self._series_bible_anchors_path()
         )
         self._chapter_titles = parse_chapter_titles(context_xml)
+        self._forbidden_vocab = parse_forbidden_vocabulary(context_xml)
         if self._anchors:
             logger.info(
                 "[ANTHROPIC-ANCHORS] %d verbatim anchor(s) loaded for %s",
@@ -486,7 +493,18 @@ class AnthropicTranslator:
         # Schema bump: the per-chapter value was a bare list of anchor rows and
         # is now a mapping, so the structural rows have somewhere to live
         # beside them. Readers of the old shape should branch on isinstance.
-        existing["chapters"][chapter_id] = {"anchors": anchor_rows, "structural": structural_rows}
+        active_chars = [s.get("name", "") for s in self._eps_signals.get(chapter_id, []) if s.get("name")]
+        lint_result = lint_chapter(
+            en_text,
+            forbidden_specs=self._forbidden_vocab,
+            chapter_id=chapter_id,
+            active_characters=active_chars or None,
+        )
+        existing["chapters"][chapter_id] = {
+            "anchors": anchor_rows,
+            "structural": structural_rows,
+            "lint": lint_result,
+        }
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(path, existing)
 
@@ -508,6 +526,14 @@ class AnthropicTranslator:
         # the chapter back still deserves a durable, QC-readable trail. Console
         # warnings scroll past; this survives the run.
         self._write_anchor_warnings(existing.get("chapters") or {})
+        self._write_lint_warnings(existing.get("chapters") or {})
+        if lint_result.get("findings"):
+            logger.warning(
+                "[ANTHROPIC-LINT] %s: %d deterministic lint finding(s) (%s) — advisory, written to QC/lint_warnings.md",
+                chapter_id,
+                len(lint_result["findings"]),
+                ", ".join(f"{k}={v}" for k, v in sorted((lint_result.get("counts") or {}).items())),
+            )
 
         for detail in structural_blocking_reasons(structural_rows):
             logger.error("[ANTHROPIC-FIDELITY] %s: %s", chapter_id, detail)
@@ -1063,6 +1089,9 @@ class AnthropicTranslator:
         output_path = self.work_dir / "EN" / f"{chapter_id}_EN.md"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         text = self._reinject_illustrations(chapter_id, text)
+        text, fixed_ws = sanitize_leading_whitespace(text)
+        if fixed_ws:
+            logger.info("[ANTHROPIC-LINT] %s: stripped stray leading whitespace on line(s) %s", chapter_id, fixed_ws)
         output_path.write_text(text, encoding="utf-8")
         refusal = detect_refusal(text, jp_chars=len(chapter_path.read_text(encoding="utf-8")))
         if refusal:
@@ -1527,6 +1556,10 @@ class AnthropicTranslator:
                 # DeepSeek fallback with decision inheritance, rather than
                 # being logged and dropped as it was before.
                 try:
+                    # Stamp what this run has finished so far: the handoff
+                    # inherits only accepted chapters, and the run's own stamp
+                    # comes at the end.
+                    _update_manifest_after_translation(self.work_dir, set(written), unfinished)
                     text = self._safety_fallback_translate(
                         path,
                         chapter_id,
@@ -1680,6 +1713,21 @@ class AnthropicTranslator:
             anchor_rows=self._anchor_rows(chapter_id, jp_source),
         )
 
+    def _write_lint_warnings(self, chapters: Dict[str, Any]) -> None:
+        chapters_lint = {
+            cid: (entry.get("lint") or {})
+            for cid, entry in chapters.items()
+            if isinstance(entry, dict) and isinstance(entry.get("lint"), dict)
+        }
+        path = self.work_dir / "QC" / "lint_warnings.md"
+        body = format_lint_warnings_markdown(self.volume_id, chapters_lint)
+        if not body:
+            if path.exists():
+                path.unlink()
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+
     def _write_chapter(self, chapter_id: str, text: str) -> Tuple[Path, List[str]]:
         """Persist one chapter and verify it. Returns (path, blocking_reasons).
 
@@ -1691,6 +1739,9 @@ class AnthropicTranslator:
         output_path = self.work_dir / "EN" / f"{chapter_id}_EN.md"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         text = self._reinject_illustrations(chapter_id, text)
+        text, fixed_ws = sanitize_leading_whitespace(text)
+        if fixed_ws:
+            logger.info("[ANTHROPIC-LINT] %s: stripped stray leading whitespace on line(s) %s", chapter_id, fixed_ws)
         output_path.write_text(text, encoding="utf-8")
         return output_path, self._check_chapter_fidelity(chapter_id, text)
 

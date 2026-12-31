@@ -23,18 +23,17 @@ Sources: ai.google.dev/gemini-api/docs (interactions-overview, thinking,
 whats-new-gemini-3.8, batch-api, caching), checked 2026-10-12, and the
 installed google-genai 2.29.0 types.
 
-Gemini 4 Argon adds two capabilities, gated to the Gemini 4 models (Argon,
-and Carbon on Argon's assumed behavior) alone
-(docs: long-decode and pricing, checked 2026-10-14):
+Gemini 4 adds two capabilities, gated to Neon, Argon and Carbon
+(docs: long-decode and Neon model card, checked 2026-11-23):
 
 * **Long Context** -- one 1,048,576-token window SHARED by input, thinking
   and output. The conversation ledger budgets history against the window
   minus the output reservation, not against the whole window.
 * **Long Decode** -- ``background: true`` with ``max_output_tokens`` above
-  65,536 (up to the window minus input). Only background interactions may
-  exceed 64K; a foreground request above it is a 400. The interaction is
+  65,536 (up to the window minus input). This route uses background execution
+  past 64K; foreground continuation is not used here. The interaction is
   created once and polled with ``interactions.get`` -- it can run for hours,
-  and decodes in ~5K-token chunks after the first 64K. ``total_input_tokens``
+  and decodes in continuation hops after the first 64K. ``total_input_tokens``
   is summed across every hop, so it is billing truth but NOT a context size.
 """
 
@@ -62,6 +61,7 @@ from src.Gemini.response import as_dict, interaction_to_llm_response
 logger = logging.getLogger(__name__)
 
 SUPPORTED_MODELS = (
+    "gemini-4-neon",
     "gemini-4-argon",
     "gemini-4-carbon",
     "gemini-3.8-flash",
@@ -74,6 +74,8 @@ SUPPORTED_MODELS = (
 # medium (its default) and high per the thinking table, checked 2026-10-14;
 # minimal is not listed, so it stays out.
 THINKING_LEVELS: Dict[str, tuple] = {
+    # Official Neon model card / thinking table, checked 2026-11-23.
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
     "gemini-4-argon": ("low", "medium", "high"),
     # Carbon: no developer model card yet (launch blog only, access limited
     # to Fairwind partners). models.get on 2026-11-10 confirmed the id is
@@ -86,7 +88,7 @@ THINKING_LEVELS: Dict[str, tuple] = {
     "gemini-3.6-flash": ("minimal", "low", "medium", "high"),
     "gemini-3.1-pro-preview": ("low", "medium", "high"),
 }
-_LEVEL_ORDER = ("minimal", "low", "medium", "high")
+_LEVEL_ORDER = ("minimal", "low", "medium", "high", "xhigh")
 
 # Output ceiling, thinking included. A max_output_tokens above it is clamped.
 # This is the ceiling for every foreground request on every model.
@@ -102,8 +104,10 @@ MAX_OUTPUT_TOKENS = 65_536
 # confirmed: chunked decode past 64K (the probe's reply was a few tokens) and
 # the foreground >64K 400. Drop Carbon from the Long Decode tuple if a real
 # long chapter misbehaves.
-LONG_CONTEXT_MODELS = ("gemini-4-argon", "gemini-4-carbon")
-LONG_DECODE_MODELS = ("gemini-4-argon", "gemini-4-carbon")
+# Neon: official unified 1M window and background long decode. Unlike Argon,
+# its non-streaming hop supports 65,536 tokens (long-decode docs, 2026-11-23).
+LONG_CONTEXT_MODELS = ("gemini-4-neon", "gemini-4-argon", "gemini-4-carbon")
+LONG_DECODE_MODELS = ("gemini-4-neon", "gemini-4-argon", "gemini-4-carbon")
 LONG_CONTEXT_WINDOW = 1_048_576
 DEFAULT_CONTEXT_WINDOW = 1_000_000
 # The doc's own example budget. Deliberately not "the rest of the window":
@@ -111,7 +115,7 @@ DEFAULT_CONTEXT_WINDOW = 1_000_000
 # every token at the output rate.
 DEFAULT_LONG_DECODE_OUTPUT = 262_144
 # Argon is implicit-cache only; a CachedContent create is refused.
-EXPLICIT_CACHE_UNSUPPORTED = ("gemini-4-argon", "gemini-4-carbon")
+EXPLICIT_CACHE_UNSUPPORTED = ("gemini-4-neon", "gemini-4-argon", "gemini-4-carbon")
 # Shortest shared prefix implicit caching will hit, per model. Google's two
 # doc sets disagree for Argon (checked 2026-10-14): the Gemini Enterprise
 # Argon guide says "shared prompt prefixes of 6,144 tokens or more, with
@@ -122,11 +126,17 @@ EXPLICIT_CACHE_UNSUPPORTED = ("gemini-4-argon", "gemini-4-carbon")
 # alarms. Neither doc set names a request field for durable caching, so
 # there is nothing to send: it is on by default and not configurable. This
 # is NOT caching.min_tokens, which is the explicit-cache create floor.
-IMPLICIT_CACHE_MIN_TOKENS: Dict[str, int] = {"gemini-4-argon": 6_144, "gemini-4-carbon": 6_144}
+IMPLICIT_CACHE_MIN_TOKENS: Dict[str, int] = {"gemini-4-neon": 4_096, "gemini-4-argon": 6_144, "gemini-4-carbon": 6_144}
 DEFAULT_IMPLICIT_CACHE_MIN_TOKENS = 4_096
-# generateContent per-request output on Argon: 32K non-streaming (the Batch
-# API's shape). Other models keep MAX_OUTPUT_TOKENS.
-GENERATE_CONTENT_OUTPUT_CEILING: Dict[str, int] = {"gemini-4-argon": 32_768, "gemini-4-carbon": 32_768}
+# Argon/Carbon generateContent output (the Batch API's shape): 32K, a HARD wire
+# limit, not a tuning knob. Google's long-decode guide: a non-streaming request
+# with max_output_tokens above 32,768 and no continuation_token is a 400, and
+# the Batch API has no hop loop to supply one -- 65,536 here fails the whole
+# submit with "400 INVALID_ARGUMENT ... Decoding continuation is not supported"
+# (hit on 04a3bc, 2026-11-10). Chapters that need more than 32K of thinking +
+# text must take the sync long-decode path (Interactions, background +
+# continuation), never the batch. Other models keep MAX_OUTPUT_TOKENS.
+GENERATE_CONTENT_OUTPUT_CEILING: Dict[str, int] = {"gemini-4-neon": 65_536, "gemini-4-argon": 32_768, "gemini-4-carbon": 32_768}
 _BACKGROUND_PENDING = ("queued", "in_progress")
 
 MODEL_ID_ALIASES = {
@@ -178,9 +188,16 @@ class GeminiClient:
 
     CAPABILITIES = GEMINI_CAPABILITIES
 
-    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, dry_run: bool = False):
-        cfg = get_gemini_config()
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        dry_run: bool = False,
+        config: Optional[Dict[str, Any]] = None,
+    ):
+        cfg = config if config is not None else get_gemini_config()
         self._cfg = cfg
+        self._uses_custom_config = config is not None
         configured = str(model or cfg.get("model", "gemini-3.8-flash"))
         self.model = normalize_model_id(configured)
         if self.model != configured:
@@ -192,6 +209,7 @@ class GeminiClient:
             )
         self.thinking_level = self._validated_thinking_level(cfg)
         self.thinking_summaries = str((cfg.get("thinking", {}) or {}).get("summaries", "auto") or "auto")
+        self.google_search = bool((cfg.get("grounding", {}) or {}).get("google_search", True))
         tier = str(cfg.get("service_tier", "standard") or "standard").strip().lower()
         if tier not in SERVICE_TIERS:
             raise ValueError(f"translation.gemini.service_tier must be one of {SERVICE_TIERS}, got {tier!r}")
@@ -253,11 +271,19 @@ class GeminiClient:
         return level
 
     def _init_long_context_and_decode(self) -> None:
-        """Resolve the Argon-only capabilities. Both are inert on any model
+        """Resolve the Gemini 4 capabilities. Both are inert on any model
         outside LONG_CONTEXT_MODELS / LONG_DECODE_MODELS, whatever the config
         says -- the config enables them, the model gates them."""
-        long_context_cfg = get_gemini_long_context_config()
-        long_decode_cfg = get_gemini_long_decode_config()
+        long_context_cfg = (
+            (self._cfg.get("long_context", {}) or {})
+            if self._uses_custom_config
+            else get_gemini_long_context_config()
+        )
+        long_decode_cfg = (
+            (self._cfg.get("long_decode", {}) or {})
+            if self._uses_custom_config
+            else get_gemini_long_decode_config()
+        )
         # The physical window is the model's, used for the output clamp even
         # when long_context budgeting is switched off.
         self.model_context_window = LONG_CONTEXT_WINDOW if self.model in LONG_CONTEXT_MODELS else DEFAULT_CONTEXT_WINDOW
@@ -346,6 +372,8 @@ class GeminiClient:
         previous_interaction_id: Optional[str] = None,
         thinking_level: Optional[str] = None,
         continuation_token: Optional[str] = None,
+        response_mime_type: Optional[str] = None,
+        response_format: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         system_text = system_instruction if isinstance(system_instruction, str) else join_system_segments(system_instruction)
         body: Dict[str, Any] = {
@@ -372,6 +400,12 @@ class GeminiClient:
             body["continuation_token"] = continuation_token
         elif previous_interaction_id:
             body["previous_interaction_id"] = previous_interaction_id
+        if self.google_search and not continuation_token:
+            body["tools"] = [{"type": "google_search"}]
+        if response_mime_type:
+            body["response_mime_type"] = str(response_mime_type)
+        if response_format is not None:
+            body["response_format"] = response_format
         if self.long_decode:
             body["background"] = True
             body["generation_config"]["max_output_tokens"] = self._long_decode_budget(
@@ -412,6 +446,8 @@ class GeminiClient:
         dry_run: bool = False,
         stream: Optional[bool] = None,
         continuation_token: Optional[str] = None,
+        response_mime_type: Optional[str] = None,
+        response_format: Optional[Dict[str, Any]] = None,
     ) -> LLMResponse:
         body = self.build_interaction_body(
             input=input,
@@ -419,6 +455,8 @@ class GeminiClient:
             previous_interaction_id=previous_interaction_id,
             thinking_level=thinking_level,
             continuation_token=continuation_token,
+            response_mime_type=response_mime_type,
+            response_format=response_format,
         )
         streaming_cfg = self._cfg.get("streaming", {}) or {}
         # Long decode polls instead: a background interaction can outlive any
@@ -598,6 +636,8 @@ class GeminiClient:
         contents: List[Dict[str, Any]],
         system_instruction: Optional[str] = None,
         cached_content: Optional[str] = None,
+        response_mime_type: Optional[str] = None,
+        response_json_schema: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Provider-neutral request the batch module renders to the inline SDK
         shape or a REST JSONL line. With ``cached_content`` the system
@@ -618,6 +658,12 @@ class GeminiClient:
             neutral["cached_content"] = cached_content
         elif system_instruction:
             neutral["system_instruction"] = system_instruction
+        if self.google_search and not cached_content:
+            neutral["google_search"] = True
+        if response_mime_type:
+            neutral["response_mime_type"] = str(response_mime_type)
+        if response_json_schema is not None:
+            neutral["response_json_schema"] = response_json_schema
         # Interactions has no safety_settings; generateContent does. Applied
         # to the batch path only when configured -- an asymmetry worth
         # knowing when one chapter blocks on sync and passes on batch.
@@ -734,3 +780,17 @@ def _apply_step_delta(steps: Dict[int, Dict[str, Any]], index: int, delta: Dict[
     elif kind == "thought_signature":
         step.setdefault("type", "thought")
         step["signature"] = delta.get("signature")
+    elif kind == "google_search_call":
+        step.setdefault("type", "google_search_call")
+        if delta.get("arguments") is not None:
+            step["arguments"] = as_dict(delta.get("arguments"))
+        if delta.get("signature") is not None:
+            step["signature"] = delta.get("signature")
+    elif kind == "google_search_result":
+        step.setdefault("type", "google_search_result")
+        if delta.get("result") is not None:
+            step["result"] = delta.get("result")
+        if delta.get("is_error") is not None:
+            step["is_error"] = delta.get("is_error")
+        if delta.get("signature") is not None:
+            step["signature"] = delta.get("signature")

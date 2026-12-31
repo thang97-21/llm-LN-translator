@@ -45,6 +45,8 @@ def legacy_view(context_xml: Optional[str]) -> Optional[str]:
             out.extend(_term_blocks(block))
         elif block.tag == "voice_fingerprints":
             out.append(_with_rates(block))
+        elif block.tag == "ateji_ledger":
+            out.append(_without_ordinary(block))
         else:
             out.append(copy.deepcopy(block))
     ET.indent(out, space="  ")
@@ -91,6 +93,14 @@ def _term_blocks(block: ET.Element) -> List[ET.Element]:
                 "jp": entry.get("jp", ""), "target": entry.get("en", ""),
                 "rule": entry.get("rule", "translate")}).text = note
     return [names, glossary]
+
+
+def _without_ordinary(block: ET.Element) -> ET.Element:
+    """Drop the ruby prep sorted out as ordinary: proof for our check, noise to a translator."""
+    block = copy.deepcopy(block)
+    for item in block.findall("ordinary"):
+        block.remove(item)
+    return block
 
 
 def _with_rates(block: ET.Element) -> ET.Element:

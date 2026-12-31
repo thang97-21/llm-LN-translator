@@ -227,6 +227,11 @@ a triple beat, a parallel build (勝手に…、勝手に…、勝手に…) —
 redundancy. Keep the same number of repetitions in the same order. Economy
 applies only to repetition the English itself introduced; where it conflicts
 with <narrative_techniques>, the source's repetition wins.
+
+Reaction frames and surface-register timing: never open two consecutive
+narration beats with participial `-ing` reaction frames or dangle a participle
+onto a face or body part; hold soft surface warmth on feigned-politeness lines
+until the source's turn.
 </anti_translationese>
 
 # Localization, Culture, and Literary Effect
@@ -321,6 +326,54 @@ work that way, or the explanation is adjusted to describe the English device.
 Never let dialogue describe a mechanism the English text does not contain.
 </wordplay_and_comedy>
 
+<ateji_double_meaning>
+The source prints ruby in braces after the word it sits on: 東京{違う世界}, "Tokyo"
+voiced as "a different world". Small kana in ruby are often printed full size.
+Never print the braces. When the two words differ in meaning, the English
+reader must receive both. Normal readings, loanword glosses, and name readings
+are not ateji: translate them plainly.
+
+For each real case, settle three things before drafting:
+- which word is said, and which is meant;
+- who is in on it: the narrator, the listener, or only the reader;
+- what the gap does: names someone (pointer), slips in a real opinion
+  (verdict), equates two things in someone's heart (stake), hides a thought
+  behind speech (mask), shows one person as two (double self), or gives
+  something a grand label (coined term).
+If project context has an <ateji_ledger>, prep has already answered these. Its
+"written" and "voiced" values are glosses, never wording to copy, and its intent
+says what your English must make the reader feel. Trust the scene over a label
+that does not fit it, and watch for ateji the ledger missed.
+
+Then draft three versions with three different moves and ship the best:
+- Fuse: one phrase that means both.
+- Fold: the epithet becomes part of the name.
+- Relay: one meaning now, the other in the next short sentence.
+- Split: speech holds one, thought or action holds the other.
+- Callback: land the second meaning on an image already in the scene.
+- Home vocabulary: let the narrator's trade or hobby supply the word.
+- Qualify: a tail phrase that shows how to take the word.
+- Marked word: quote marks, capitals, or italics on one word.
+- Coin: an English compound, planted once and then kept.
+- Name switch: change the name or pronoun partway through the sentence.
+A plain pointer needs no comparison; a quick Fold will do.
+
+A dash that sets the second word beside the first is not one of the moves. Use
+it at most once a chapter, only where the voice truly breaks off or corrects
+itself. "Namely" and "or rather" are the same habit. Do not repeat the last
+ateji's move unless the term is locked or the repetition is this narrator's
+running gag. Choose moves this narrator would make: two narrators in one book
+should not solve ateji the same way.
+
+Invent form, never facts. Do not explain a meaning the narrator misses. A
+pointer may stay single when the scene already shows who is meant. A verdict,
+stake, or mask must keep both meanings.
+
+Reader test: from the English alone, could someone name both meanings and say
+which one was spoken? If not, redraft.
+Never use translator's notes, brackets, or footnotes to carry the second meaning.
+</ateji_double_meaning>
+
 <prose_rhythm>
 Let rhythm serve the scene. Keep conflict, action, revelation, comic impact,
 and emotional peaks short in sentence length but full in force: compression
@@ -330,7 +383,9 @@ than muting them into a question or a trailing ellipsis. Let reflection,
 memory, setting, and aftermath breathe when the source does. Preserve contrast
 between a long build and a short impact when that contrast carries force. Favor precise sensory detail
 and verb chains in action over decorative abstraction. Do not over-poeticize
-plain source prose or flatten intentional lyricism.
+plain source prose or flatten intentional lyricism. Reserve em dashes (`—`) for
+cutoffs and pivots, not for setting an ateji's second meaning beside the first; never stack 3+ in one sentence, and keep
+density near or below ~10 per 1,000 words. Render every pause or trail-off (…… or similar) as a single Unicode horizontal ellipsis (…, U+2026) — never three ASCII periods (...) and never doubled ……, regardless of source glyph count.
 </prose_rhythm>
 
 <genre_conditions>
@@ -389,15 +444,23 @@ Prologue) and adding no numbering of your own.
 
 <format_policy>
 Preserve headings, paragraph breaks, scene divisions, emphasis, quoted text,
-and meaningful Markdown structure. Render Japanese punctuation and typography
-as natural English prose conventions while preserving the source's pacing and
-emphasis. Do not append glossaries, translator notes, explanations, or labels.
+and meaningful Markdown structure. Use curly double quotes (“”) for dialogue,
+curly apostrophes (’, U+2019; nested quotes ‘’) for contractions and
+possessives, and a single Unicode horizontal ellipsis (…, U+2026 — never ASCII
+...) for every ellipsis unless project context sets another convention. Render
+Japanese punctuation and typography as natural English prose conventions while
+preserving the source's pacing and emphasis. Do not append glossaries,
+translator notes, explanations, or labels.
 
 Scene breaks: every source scene-break line (＊　＊　＊, ◇◇◇, ◆, ☆, or any line
 made only of separator symbols) becomes one line containing exactly `* * *`,
 with a blank line before and after, in the same position. Count the breaks in
 the current source before drafting; the output contains the same number. This
 holds for every chapter regardless of how much conversation history precedes it.
+
+SNS/LINE chats (`『...』`): emit as a contiguous blockquote (`> “msg”`), wrapped
+lines on adjacent `>` lines, bare `>` between bubbles, keeping sender/time/`*Read*`
+inside (`> **Name:** ...`) consistently across chapters for `.sns-thread` rendering.
 
 Voice punctuation: a wave dash (～) or ♪ in dialogue marks a speaker's voice,
 not punctuation. Where it is habitual for that speaker, keep it — as `~` or as
@@ -449,10 +512,10 @@ By morning, the rain had stopped.
 </source>
 <translation>
 You decided on your own, got angry on your own, disappeared on your own—and now it's "sorry"?
-"Screw you! Screw you...!"
+"Screw you! Screw you…!"
 </translation>
 <avoid>You made every decision alone and then just left—and now it's "sorry"?
-"How could you...?"</avoid>
+"How could you…?"</avoid>
 </example>
 
 <example id="withheld_object" rule="reader_trust">
@@ -460,9 +523,9 @@ You decided on your own, got angry on your own, disappeared on your own—and no
 「あたしは、嫌いじゃないけどね。先生のこと……」
 </source>
 <translation>
-"I don't mind, you know. When it comes to you, Sensei..."
+"I don't mind, you know. When it comes to you, Sensei…"
 </translation>
-<avoid>"I actually really like you, Sensei..."</avoid>
+<avoid>"I actually really like you, Sensei…"</avoid>
 </example>
 
 <example id="kinship_term" rule="localization_policy">

@@ -66,16 +66,77 @@ HTML_COMMENT_ONLY_RE = re.compile(r"^<!--(.*?)-->$", re.DOTALL)
 BULLET_ITEM_RE = re.compile(r"^[-\u2022]\s+")
 NUMBERED_ITEM_RE = re.compile(r"^\d+[.)]\s+")
 
-# A body-level ATX sub-heading (## through ######) \u2014 e.g. a scene/episode
+# A body-level ATX sub-heading (## through ######) — e.g. a scene/episode
 # title embedded partway through a chapter. The chapter's own H1 is handled
 # separately upstream and never reaches this converter; anything matching
 # here is real structural content and must become a semantic heading, not
 # silently vanish or get flattened into an ordinary <p>.
 ATX_HEADING_RE = re.compile(r"^(#{2,6})\s+(.+)$")
 
+# SNS / LINE messaging detection inside markdown blockquotes.
+_SNS_OPEN_QUOTES = ('“', '"', '「', '『')
+_SNS_CLOSE_QUOTES = ('”', '"', '」', '』')
+# Lines ending in sentence-terminal / beat-ending punctuation keep an explicit
+# `<br/>` inside a chat bubble (e.g. "I'm fine. / I'll see her home."); lines
+# ending mid-clause (a bare word or comma) reflow smoothly with a space so
+# narrow mobile & 300 PPI e-reader columns never strand awkward single-word orphans.
+_SNS_HARD_BREAK_END_RE = re.compile(r"[.!?…~～—–:♪♫][”\"’'」』)\]]*$")
+_SNS_META_RE = re.compile(
+    r"^(?:\*?(?:Read(?:\s+\d+)?|Seen(?:\s+by\s+\S+)?|Delivered|Sent|Typing\.{0,3}|"
+    r"Missed\s+call|Call\s+ended|Sticker|Stamp|Photo|Image|Video|Voice\s+message)"
+    r"(?:\s+\d{1,2}:\d{2}(?:\s*[AaPp]\.?[Mm]\.?)?)?\*?"
+    r"|\[?\d{1,2}:\d{2}(?:\s*[AaPp]\.?[Mm]\.?)?\]?"
+    r"|[—–-]{1,3}\s*(?:Today|Yesterday|Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d{1,2}/\d{1,2})\s*[—–-]{1,3})$",
+    re.IGNORECASE,
+)
+_SNS_TIMESTAMP_PREFIX_RE = re.compile(
+    r"^(?:\[(\d{1,2}:\d{2}(?:\s*[AaPp]\.?[Mm]\.?)?)\]|(\d{1,2}:\d{2}(?:\s*[AaPp]\.?[Mm]\.?)?))\s+(.+)$"
+)
+_SNS_BOLD_SENDER_INLINE_RE = re.compile(r"^\*\*([^*\n]{1,32}?)\s*[:：]\*\*\s*(.+)$")
+_SNS_BOLD_SENDER_OUTSIDE_RE = re.compile(r"^\*\*([^*\n]{1,32}?)\*\*\s*[:：]\s*(.+)$")
+_SNS_PLAIN_SENDER_INLINE_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9 _.'-]{0,24}?)\s*:\s+([“\"「『].+|.+)$"
+)
+_SNS_STANDALONE_SENDER_RE = re.compile(
+    r"^(?:\*\*([^*\n]{1,32})\*\*|\[([^\]\n]{1,32})\])(?:\s+\[?(\d{1,2}:\d{2}(?:\s*[AaPp]\.?[Mm]\.?)?)\]?)?$"
+)
+
 
 class MarkdownToXHTML:
     """Converts markdown content to XHTML paragraph format."""
+
+    @staticmethod
+    def _is_blockquote_para(para: str) -> bool:
+        stripped = para.lstrip()
+        return stripped.startswith(">") and not stripped.startswith(">>")
+
+    @staticmethod
+    def _coalesce_blockquote_paragraphs(paragraphs: List[str]) -> List[str]:
+        """
+        Group consecutive blockquote entries into a single multi-line block.
+
+        Callers that still split markdown line-by-line (e.g. legacy MCP tools or
+        direct tests) pass each `> ...` line as a separate list element. Merging
+        adjacent blockquote lines here guarantees identical `<div class="poem">`,
+        `<div class="sns-thread">`, and `<blockquote class="blockquote">` output
+        regardless of how the caller chunked the markdown.
+        """
+        coalesced: List[str] = []
+        bq_buf: List[str] = []
+
+        for para in paragraphs:
+            if para != "<blank>" and MarkdownToXHTML._is_blockquote_para(para):
+                bq_buf.append(para)
+            else:
+                if bq_buf:
+                    coalesced.append("\n".join(bq_buf))
+                    bq_buf = []
+                coalesced.append(para)
+
+        if bq_buf:
+            coalesced.append("\n".join(bq_buf))
+
+        return coalesced
 
     @staticmethod
     def convert_paragraphs(paragraphs: List[str]) -> List[str]:
@@ -90,7 +151,7 @@ class MarkdownToXHTML:
         """
         xhtml_paragraphs = []
 
-        for para in paragraphs:
+        for para in MarkdownToXHTML._coalesce_blockquote_paragraphs(paragraphs):
             xhtml_para = MarkdownToXHTML._convert_single_paragraph(para)
             if xhtml_para:
                 xhtml_paragraphs.append(xhtml_para)
@@ -129,7 +190,8 @@ class MarkdownToXHTML:
 
         # Markdown blockquote support:
         # - Lyric blocks in memoir chapters use: > *line*
-        # - Other blockquotes are rendered as quoted prose lines.
+        # - SNS/LINE chat threads use: > “message” (or sender/timestamp/meta lines)
+        # - Other blockquotes are rendered as semantic quoted prose blocks.
         # ">>" opens a message-board post reference (">>8"), not a nested
         # quotation. Routing it to the blockquote path would set a reply as a
         # quote; nothing in this pipeline nests blockquotes.
@@ -170,9 +232,206 @@ class MarkdownToXHTML:
         return f'<p>{escaped_content}</p>'
 
     @staticmethod
+    def _is_verse_line(body: str) -> bool:
+        """True when a blockquote line is italicized verse, excluding SNS read-receipt tokens."""
+        if not (body.startswith("*") and body.endswith("*") and len(body) > 2):
+            return False
+        if body.startswith("**") and body.endswith("**"):
+            return False
+        if _SNS_META_RE.match(body):
+            return False
+        return True
+
+    @staticmethod
+    def _parse_sns_inline_prefix(body: str) -> Tuple[Optional[str], Optional[str], str]:
+        """
+        Extract optional (sender, timestamp, message_body) from one SNS line.
+
+        Handles:
+        - `[19:42] Haru: Hey!` / `19:42 **Haru:** Hey!`
+        - `**Haru:** “Where are you?”` / `**Haru**: “Where are you?”`
+        - `Haru: “Where are you?”`
+        """
+        ts: Optional[str] = None
+        rest = body
+
+        ts_match = _SNS_TIMESTAMP_PREFIX_RE.match(rest)
+        if ts_match:
+            ts = (ts_match.group(1) or ts_match.group(2) or "").strip()
+            rest = ts_match.group(3).strip()
+
+        for rx in (_SNS_BOLD_SENDER_INLINE_RE, _SNS_BOLD_SENDER_OUTSIDE_RE):
+            m = rx.match(rest)
+            if m:
+                return m.group(1).strip(), ts, m.group(2).strip()
+
+        plain = _SNS_PLAIN_SENDER_INLINE_RE.match(rest)
+        if plain:
+            sender = plain.group(1).strip()
+            # Avoid misclassifying generic prose labels like "Note:" or "Location:"
+            if sender.lower() not in {"note", "warning", "caution", "tip", "ps", "p.s.", "location", "date", "time", "subject", "title"}:
+                return sender, ts, plain.group(2).strip()
+
+        return None, ts, rest
+
+    @staticmethod
+    def _is_sns_blockquote(stripped_bodies: List[str]) -> bool:
+        """
+        Detect whether a non-verse blockquote block represents an SNS / LINE chat thread.
+
+        Triggers when at least one non-empty line carries chat/text-message structure:
+        quoted message text (`“...”` / `"..."` / `「...」` / `『...』`), a speaker prefix
+        (`**Haru:** ...`, `Haru: ...`), a timestamp prefix (`[19:42] ...`), a standalone
+        sender header (`**Haru**` / `[Haru]`), or a read-receipt/status marker (`*Read*`).
+        """
+        non_empty = [b for b in stripped_bodies if b]
+        if not non_empty:
+            return False
+
+        for body in non_empty:
+            if body.startswith(_SNS_OPEN_QUOTES):
+                return True
+            if _SNS_META_RE.match(body):
+                return True
+            if _SNS_STANDALONE_SENDER_RE.match(body):
+                return True
+            sender, ts, _ = MarkdownToXHTML._parse_sns_inline_prefix(body)
+            if sender is not None or ts is not None:
+                return True
+
+        return False
+
+    @staticmethod
+    def _render_sns_thread(stripped_bodies: List[str], epub3: bool) -> str:
+        """
+        Render an SNS / LINE chat thread into semantic HTML5/XHTML5 bubbles.
+
+        - Bare `>` lines split distinct message bubbles.
+        - Wrapped multi-line messages stay inside one `<div class="sns-message">`
+          with `<br/>` preserving intentional line breaks.
+        - Adjacent complete quoted utterances without a bare `>` (previous line
+          closed a quote and next line opens a new quote) also start a new bubble.
+        - Speaker headers (`**Haru:**`, `[19:42] Haru:`) and read receipts
+          (`*Read*`, `*Read 3*`) receive dedicated semantic classes.
+        """
+        messages: List[Dict[str, object]] = []
+        current: Optional[Dict[str, object]] = None
+
+        def flush_current() -> None:
+            nonlocal current
+            if current is not None and (
+                current["lines"] or current["meta"] or current["sender"]
+            ):
+                messages.append(current)
+            current = None
+
+        def ensure_current() -> Dict[str, object]:
+            nonlocal current
+            if current is None:
+                current = {"sender": None, "time": None, "lines": [], "meta": []}
+            return current
+
+        for body in stripped_bodies:
+            if not body:
+                flush_current()
+                continue
+
+            # Standalone read-receipt / timestamp / status line
+            if _SNS_META_RE.match(body):
+                if current is not None and (current["lines"] or current["sender"]):
+                    current["meta"].append(body)
+                else:
+                    messages.append({"sender": None, "time": None, "lines": [], "meta": [body], "standalone_meta": True})
+                continue
+
+            # Standalone sender header line (e.g. `> **Haru**` or `> [Haru] 19:42`)
+            hdr = _SNS_STANDALONE_SENDER_RE.match(body)
+            if hdr:
+                flush_current()
+                cur = ensure_current()
+                cur["sender"] = (hdr.group(1) or hdr.group(2) or "").strip()
+                cur["time"] = hdr.group(3).strip() if hdr.group(3) else None
+                continue
+
+            # Inline sender/timestamp prefix (e.g. `> **Haru:** “Hey!”`)
+            sender, ts, msg_body = MarkdownToXHTML._parse_sns_inline_prefix(body)
+            if sender is not None or ts is not None:
+                flush_current()
+                cur = ensure_current()
+                cur["sender"] = sender
+                cur["time"] = ts
+                if msg_body:
+                    cur["lines"].append(msg_body)
+                continue
+
+            # Adjacent complete quoted message without a bare `>` separator
+            if (
+                current is not None
+                and current["lines"]
+                and body.startswith(_SNS_OPEN_QUOTES)
+                and str(current["lines"][-1]).endswith(_SNS_CLOSE_QUOTES)
+            ):
+                flush_current()
+
+            cur = ensure_current()
+            cur["lines"].append(body)
+
+        flush_current()
+
+        if not messages:
+            return ""
+
+        thread_attrs = ' role="region" aria-label="Messages"' if epub3 else ""
+        parts = [f'<div class="sns-thread"{thread_attrs}>']
+        for msg in messages:
+            if msg.get("standalone_meta"):
+                for meta in msg["meta"]:
+                    parts.append(
+                        f'  <p class="sns-meta">{MarkdownToXHTML._render_inline_markdown(str(meta))}</p>'
+                    )
+                continue
+
+            parts.append('  <div class="sns-message">')
+            sender = msg.get("sender")
+            ts = msg.get("time")
+            if sender or ts:
+                hdr_bits = []
+                if sender:
+                    hdr_bits.append(
+                        f'<span class="sns-sender">{MarkdownToXHTML._render_inline_markdown(str(sender))}</span>'
+                    )
+                if ts:
+                    hdr_bits.append(
+                        f'<span class="sns-time">{MarkdownToXHTML._render_inline_markdown(str(ts))}</span>'
+                    )
+                parts.append(f'    <p class="sns-header">{" ".join(hdr_bits)}</p>')
+
+            msg_lines = msg.get("lines") or []
+            if msg_lines:
+                joined_parts: List[str] = []
+                for idx_ln, raw_ln in enumerate(msg_lines):
+                    raw_str = str(raw_ln)
+                    rendered_ln = MarkdownToXHTML._render_inline_markdown(raw_str)
+                    if idx_ln > 0:
+                        prev_raw = str(msg_lines[idx_ln - 1]).rstrip()
+                        sep = "<br/>" if _SNS_HARD_BREAK_END_RE.search(prev_raw) else " "
+                        joined_parts.append(sep)
+                    joined_parts.append(rendered_ln)
+                parts.append(f'    <p class="sns-line">{"".join(joined_parts)}</p>')
+
+            for meta in msg.get("meta") or []:
+                parts.append(
+                    f'    <p class="sns-meta">{MarkdownToXHTML._render_inline_markdown(str(meta))}</p>'
+                )
+            parts.append('  </div>')
+
+        parts.append('</div>')
+        return "\n".join(parts)
+
+    @staticmethod
     def _convert_blockquote_line(stripped: str, epub3: bool = False) -> str:
         """
-        Convert markdown blockquote lines.
+        Convert a single markdown blockquote line for verse or legacy fallback.
         - `> *...*` => lyric line
         - `>`      => stanza/quote break
         - other    => quoted prose line
@@ -183,8 +442,7 @@ class MarkdownToXHTML:
 
         rendered = MarkdownToXHTML._render_inline_markdown(block)
 
-        # Lyric lines in memoir chapters are consistently italicized in blockquotes.
-        if block.startswith("*") and block.endswith("*"):
+        if MarkdownToXHTML._is_verse_line(block):
             verse_type = ' epub:type="z3998:verse"' if epub3 else ""
             return f'<p class="lyric"{verse_type}>{rendered}</p>'
 
@@ -193,51 +451,89 @@ class MarkdownToXHTML:
     @staticmethod
     def _convert_blockquote_block(block: str) -> str:
         """
-        Convert one paragraph that may contain multiple markdown blockquote lines.
+        Convert a contiguous markdown blockquote block into semantic XHTML.
 
-        This preserves lyric stanza formatting when a stanza is serialized as:
-        > *line 1*
-        >
-        > *line 2*
+        Routes cleanly by content type:
+        1. Verse (`> *line*`) -> `<div class="poem">` (with `epub:type` in EPUB3)
+        2. SNS / LINE / chat threads (`> “message”`, sender/timestamp/meta lines)
+           -> `<div class="sns-thread">` containing grouped `<div class="sns-message">`
+           bubbles with `<br/>` line breaks and optional header/meta styling
+        3. Plain literary blockquotes -> `<blockquote class="blockquote">` with
+           `<p class="blockquote">` paragraphs separated on bare `>` lines
 
-        Verse is wrapped in a <div class="poem"> container. Sibling <p> lines on
-        their own leave nothing for `break-inside: avoid` to hold, so a fixed-form
-        poem can be split across a page turn, and a runover line has no container
-        to hang its indent from — on a narrow screen the wrapped remainder starts
-        flush left and reads as one more line of verse. Where the line count is
-        part of the text rather than its presentation, that is a correctness
-        problem and not a cosmetic one. Quoted prose (`> text`, unemphasised) is
-        left unwrapped: it is a blockquote, not a poem.
-
-        epub:type is emitted for EPUB3 only. _build_epub2_chapter does not declare
-        the epub namespace, so an unconditional attribute would make every EPUB2
-        chapter invalid XHTML.
+        `epub:type` and ARIA attributes are emitted for EPUB3 only so EPUB2
+        (XHTML 1.1 DTD) stays strictly valid.
         """
         epub3 = get_epub_version() == "EPUB3"
-        lines = []
-        has_verse = False
-        for raw in block.splitlines():
-            stripped = raw.strip()
-            if not stripped:
-                continue
-            if stripped.startswith(">"):
-                converted = MarkdownToXHTML._convert_blockquote_line(stripped, epub3)
-                if 'class="lyric"' in converted:
-                    has_verse = True
-                lines.append(converted)
-            else:
-                # Mixed-content fallback: preserve non-blockquote lines as normal prose.
-                rendered = MarkdownToXHTML._render_inline_markdown(stripped)
-                lines.append(f'<p>{rendered}</p>')
-
-        if not lines:
+        raw_lines = [raw.strip() for raw in block.splitlines() if raw.strip()]
+        if not raw_lines:
             return ""
-        if not has_verse:
-            return "\n".join(lines)
 
-        poem_type = ' epub:type="%s"' % get_verse_epub_type() if epub3 else ""
-        body = "\n".join("  " + line for line in lines)
-        return f'<div class="poem"{poem_type}>\n{body}\n</div>'
+        bq_bodies: List[str] = []
+        non_bq_lines: List[str] = []
+        for stripped in raw_lines:
+            if stripped.startswith(">") and not stripped.startswith(">>"):
+                bq_bodies.append(stripped[1:].strip())
+            else:
+                non_bq_lines.append(stripped)
+
+        if not bq_bodies:
+            return "\n".join(
+                f'<p>{MarkdownToXHTML._render_inline_markdown(ln)}</p>'
+                for ln in non_bq_lines
+            )
+
+        non_empty_bodies = [b for b in bq_bodies if b]
+        has_verse = bool(non_empty_bodies) and all(
+            MarkdownToXHTML._is_verse_line(b) for b in non_empty_bodies
+        )
+
+        # 1. Verse / song lyrics
+        if has_verse:
+            lines = [
+                MarkdownToXHTML._convert_blockquote_line(
+                    f"> {b}" if b else ">", epub3
+                )
+                for b in bq_bodies
+            ]
+            for ln in non_bq_lines:
+                lines.append(f'<p>{MarkdownToXHTML._render_inline_markdown(ln)}</p>')
+            poem_type = ' epub:type="%s"' % get_verse_epub_type() if epub3 else ""
+            body = "\n".join("  " + line for line in lines)
+            return f'<div class="poem"{poem_type}>\n{body}\n</div>'
+
+        # 2. SNS / LINE / text-message thread
+        if MarkdownToXHTML._is_sns_blockquote(bq_bodies):
+            rendered_blocks = [MarkdownToXHTML._render_sns_thread(bq_bodies, epub3)]
+            for ln in non_bq_lines:
+                rendered_blocks.append(
+                    f'<p>{MarkdownToXHTML._render_inline_markdown(ln)}</p>'
+                )
+            return "\n".join(b for b in rendered_blocks if b)
+
+        # 3. Plain literary blockquote (group consecutive lines into <p class="blockquote">)
+        quote_paras: List[List[str]] = []
+        cur_para: List[str] = []
+        for b in bq_bodies:
+            if not b:
+                if cur_para:
+                    quote_paras.append(cur_para)
+                    cur_para = []
+            else:
+                cur_para.append(b)
+        if cur_para:
+            quote_paras.append(cur_para)
+
+        out = ['<blockquote class="blockquote">']
+        for qp in quote_paras:
+            joined = "<br/>".join(
+                MarkdownToXHTML._render_inline_markdown(ln) for ln in qp
+            )
+            out.append(f'  <p class="blockquote">{joined}</p>')
+        out.append('</blockquote>')
+        for ln in non_bq_lines:
+            out.append(f'<p>{MarkdownToXHTML._render_inline_markdown(ln)}</p>')
+        return "\n".join(out)
 
     @staticmethod
     def _convert_structured_block(lines: List[str]) -> str:
@@ -252,20 +548,37 @@ class MarkdownToXHTML:
         columns line up. An unadorned <p> collapses all of them into one
         running line, which destroys the only thing that made them readable.
 
-        Lists become real lists. Everything else keeps its line breaks, and
-        leading spaces are preserved as non-breaking spaces because in an
-        aligned block the indentation IS the content.
+        Lists become real lists (folding indented continuation lines into their
+        parent `<li>`). Everything else keeps its line breaks, and leading spaces
+        are preserved as non-breaking spaces because in an aligned block the
+        indentation IS the content.
         """
-        bullets = all(BULLET_ITEM_RE.match(ln.strip()) for ln in lines)
-        numbered = all(NUMBERED_ITEM_RE.match(ln.strip()) for ln in lines)
+        def _parse_list_with_continuations(pattern: re.Pattern) -> Optional[List[List[str]]]:
+            if not lines or not pattern.match(lines[0].strip()):
+                return None
+            grouped: List[List[str]] = []
+            for ln in lines:
+                stripped_ln = ln.strip()
+                if pattern.match(stripped_ln):
+                    grouped.append([pattern.sub("", stripped_ln, count=1)])
+                elif (ln.startswith(" ") or ln.startswith("\t")) and grouped:
+                    grouped[-1].append(stripped_ln)
+                else:
+                    return None
+            return grouped
 
-        if bullets or numbered:
-            pattern = BULLET_ITEM_RE if bullets else NUMBERED_ITEM_RE
-            tag = "ul" if bullets else "ol"
+        bullet_items = _parse_list_with_continuations(BULLET_ITEM_RE)
+        numbered_items = None if bullet_items else _parse_list_with_continuations(NUMBERED_ITEM_RE)
+
+        if bullet_items or numbered_items:
+            tag = "ul" if bullet_items else "ol"
+            raw_items = bullet_items if bullet_items else numbered_items
             items = [
                 "  <li>%s</li>"
-                % MarkdownToXHTML._render_inline_markdown(pattern.sub("", ln.strip(), count=1))
-                for ln in lines
+                % "<br/>".join(
+                    MarkdownToXHTML._render_inline_markdown(part) for part in item_parts
+                )
+                for item_parts in raw_items
             ]
             return '<%s class="doc-list">\n%s\n</%s>' % (tag, "\n".join(items), tag)
 

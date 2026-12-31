@@ -33,6 +33,7 @@ which is deep-merged verbatim.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import struct
@@ -103,16 +104,26 @@ def _resolve_node(node_bin: str) -> str:
     return node
 
 
+def _expand_path(raw: str) -> Path:
+    """Expand env vars and ``~``, resolving relative paths against the repo root."""
+    p = Path(os.path.expandvars(raw)).expanduser()
+    if not p.is_absolute():
+        from src.Deepseek.common.config import PIPELINE_ROOT
+        p = PIPELINE_ROOT / p
+    return p
+
+
 def _resolve_cli(converter_path: str) -> Path:
     """Find cli/index.js inside the converter checkout."""
-    if not converter_path:
+    effective = os.environ.get("XTC_CONVERTER_PATH", "").strip() or converter_path
+    if not effective:
         raise XtcPreconditionError(
             "builder.xtc.converter_path is not set. Clone "
             "https://github.com/bigbag/epub-to-xtc-converter, run `npm install` "
             "in its cli/ directory, and point converter_path at the checkout."
         )
 
-    root = Path(converter_path).expanduser()
+    root = _expand_path(effective)
     for candidate in (root / "cli" / "index.js", root / "index.js"):
         if candidate.is_file():
             if not (candidate.parent / "node_modules").is_dir():
@@ -139,7 +150,8 @@ def _resolve_font(font_path: str) -> Path:
     text legible once it is dithered to one bit; an unhinted face that looks
     elegant at 300 PPI turns to mush at 219.
     """
-    if not font_path:
+    effective = os.environ.get("XTC_FONT_PATH", "").strip() or font_path
+    if not effective:
         raise XtcPreconditionError(
             "builder.xtc.font_path is not set. XTC rendering rasterizes text, "
             "so a TTF/OTF is required, and this repository ships none. Use a "
@@ -147,7 +159,7 @@ def _resolve_font(font_path: str) -> Path:
             "1-bit dithering."
         )
 
-    path = Path(font_path).expanduser()
+    path = _expand_path(effective)
     if not path.is_file():
         raise XtcPreconditionError(f"Font not found: {path}")
     if path.suffix.lower() not in (".ttf", ".otf"):
